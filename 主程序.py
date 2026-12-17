@@ -17,11 +17,21 @@ import json
 import select
 import codecs
 import shutil
-import termios
-import tty
+import subprocess
 import re
 import unicodedata
 import webbrowser
+
+try:                      # Windows 没有 termios/tty，用 msvcrt 读按键
+    import termios
+    import tty
+except ImportError:
+    termios = None
+    tty = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -83,7 +93,57 @@ def ask(prompt):
     return input(prompt)
 
 
-def _read_key():
+def decode_windows_key(first, second=None):
+    """Windows 控制台按键解码（不依赖 msvcrt，Mac 上也能测）
+    first/second 是 msvcrt.getwch() 读到的字符（也接受 getch() 的 bytes）。
+    方向键先来 '\\x00' 或 '\\xe0'，再跟一个扫描码：H 上、P 下、K 左、M 右。
+    """
+    def text(k):
+        if isinstance(k, bytes):
+            return k.decode("utf-8", "replace") if len(k) != 1 else k.decode("latin-1")
+        return k
+
+    first = text(first)
+    if first in ("\x00", "\xe0"):
+        if second is None:
+            return "other"
+        return {"H": "up", "P": "down", "K": "left", "M": "right"}.get(text(second).upper(), "other")
+    if first == "\x03":
+        raise KeyboardInterrupt
+    if first == "\x04":
+        raise EOFError
+    if first in ("\r", "\n"):
+        return "enter"
+    if first == "\x1b":
+        return "esc"
+    return first
+
+
+def _read_key_windows():
+    """Windows 读一个按键：getwch 直接拿字符，不用改终端模式"""
+    first = msvcrt.getwch()
+    second = msvcrt.getwch() if first in ("\x00", "\xe0") else None
+    return decode_windows_key(first, second)
+
+
+def _win_poll_chars(wait=0.15):
+    """Windows 聊天输入用：最多等 wait 秒，返回这一批字符（方向键等特殊键吞掉）"""
+    end = time.time() + wait
+    out = []
+    while True:
+        while msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("\x00", "\xe0"):
+                if msvcrt.kbhit():
+                    msvcrt.getwch()
+                continue
+            out.append(ch)
+        if out or time.time() >= end:
+            return out
+        time.sleep(0.01)
+
+
+def _read_key_posix():
     """读一个按键，方向键返回 up/down/left/right，回车 enter，Esc esc。"""
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
@@ -108,6 +168,12 @@ def _read_key():
         return ch
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _read_key():
+    if msvcrt is not None:
+        return _read_key_windows()
+    return _read_key_posix()
 
 
 def pick(items, title="", footer="↑↓ 选择 · 回车确认 · Esc 返回"):
@@ -219,13 +285,7 @@ def pause(msg="  按回车返回…"):
 
 
 def copy_clip(text):
-    try:
-        import subprocess
-        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True
-    except Exception:
-        return False
+    return APP.copy_clip(text)
 
 
 def fmt_size(n):
@@ -385,7 +445,7 @@ def term_chat(room):
     fd = sys.stdin.fileno()
     is_tty = sys.stdin.isatty()
     old = None
-    if is_tty:
+    if is_tty and termios is not None:
         old = termios.tcgetattr(fd)
         tty.setcbreak(fd)
 
@@ -470,13 +530,17 @@ def term_chat(room):
                 print_incoming(room, m)
                 redraw()
             if is_tty:
-                r, _, _ = select.select([fd], [], [], 0.15)
-                if not r:
-                    continue
-                data = os.read(fd, 4096)
-                if not data:
-                    break
-                for ch in dec.decode(data):
+                if msvcrt is not None:
+                    chars = _win_poll_chars(0.15)
+                else:
+                    r, _, _ = select.select([fd], [], [], 0.15)
+                    if not r:
+                        continue
+                    data = os.read(fd, 4096)
+                    if not data:
+                        break
+                    chars = dec.decode(data)
+                for ch in chars:
                     if esc:
                         if ch.isalpha() or ch == "~":
                             esc = False
@@ -514,7 +578,7 @@ def term_chat(room):
     except (KeyboardInterrupt, EOFError):
         pass
     finally:
-        if old is not None:
+        if old is not None and termios is not None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
         print()
 
@@ -1273,8 +1337,23 @@ def cleanup():
         pass
 
 
+def _enable_windows_ansi():
+    """Windows 10+ 控制台默认不开 ANSI 颜色/清屏，打开 VT 处理；Mac 不用管"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, mode.value | 0x0004)
+    except Exception:
+        pass
+
+
 def main():
-    os.system("")
+    _enable_windows_ansi()
     first_run = (not os.path.isfile(APP.CONFIG_FILE)) or (not 时钟.valid_tz(CFG.get("timezone")))
     if first_run:
         clear()

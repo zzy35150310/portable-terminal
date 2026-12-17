@@ -60,6 +60,34 @@ def color(s, k):
     return C.get(k, "") + str(s) + C["0"]
 
 
+def copy_clip(text):
+    """复制文字到系统剪贴板：macOS 用 pbcopy，Windows 用 clip/PowerShell，Linux 试 wl-copy/xclip"""
+    data = str(text or "")
+    try:
+        if sys.platform == "win32":
+            # clip 吃 UTF-16（带 BOM）才不乱码；不行再用 PowerShell 的 Set-Clipboard
+            r = subprocess.run(["clip"], input=b"\xff\xfe" + data.encode("utf-16-le"), check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if r.returncode == 0:
+                return True
+            import base64
+            script = base64.b64encode("Set-Clipboard -Value ([Console]::In.ReadToEnd())".encode("utf-16-le")).decode("ascii")
+            r = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", script],
+                               input=data.encode("utf-8"), check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return r.returncode == 0
+        for cmd in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+            exe = shutil.which(cmd[0])
+            if not exe:
+                continue
+            subprocess.run([exe] + cmd[1:], input=data.encode("utf-8"), check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 # ----------------------------------------------------------------------------
 # 配置
 # ----------------------------------------------------------------------------
@@ -1293,10 +1321,7 @@ def main():
     if not url:
         print(color("  ❌ 免费通道都没连上", "r"))
         return 1
-    try:
-        subprocess.run(["pbcopy"], input=url.encode("utf-8"), check=False)
-    except Exception:
-        pass
+    copy_clip(url)
     print()
     print("      " + color(url, "c"))
     print(color("  已复制到剪贴板，按 Ctrl+C 停止", "d"))

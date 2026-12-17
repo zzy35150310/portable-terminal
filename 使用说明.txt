@@ -1,7 +1,7 @@
 便携终端系统 v2.0（原：便携内网穿透启动器）
 ================================================
 
-一句话：双击「启动.command」，进入一个终端系统——
+一句话：双击「启动.command」（Mac）或「启动.bat」（Windows），进入一个终端系统——
   · 私密双向聊天（两方各选时区 → 按时间生成 6 位校验码 → 双方互验 → 一对一聊天/传文件）
   · 系统搜索引擎（内置应用 / 我导入的网站 / 软件自带的成品库；支持多节点联网搜索：
     一台电脑开共享当搜索节点，别的电脑粘一个「编码@网址」就能远程搜它，收录时间按时区显示）
@@ -11,7 +11,12 @@
 
 【一、启动】
 
-1. 双击「启动.command」（第一次会让你选时区，输入编号回车）
+1. 双击「启动.command」（Mac）或「启动.bat」（Windows）——第一次会让你选时区，输入编号回车
+   · Windows：先装 Python 3（https://www.python.org/downloads/ ，安装时勾上 Add python.exe to PATH），
+     然后双击「启动.bat」；也可以在该文件夹打开 cmd / PowerShell 敲：
+         py -3 主程序.py        （或  python 主程序.py）
+     「启动.bat」会自动切 UTF-8（chcp 65001），方向键菜单、搜索引擎、多节点、/share、
+     导入网站、设置、私密聊天都能用；复制到剪贴板用系统自带的 clip / PowerShell。
 2. 看到主菜单：
      1  私密双向聊天   两方选时区 · 时间校验码互验 · 一对一聊天/传文件
      2  密码聊天室     多人公网聊天室（密码 35）
@@ -202,13 +207,16 @@
 
 【七、文件结构（不要乱删）】
 
-   启动.command         双击入口
+   启动.command         双击入口（macOS）
+   启动.bat             双击入口（Windows，自动 chcp 65001 + 找 python/py）
    主程序.py            终端界面（菜单/私密聊天/搜索引擎/设置）
    时钟.py              时区 + 时间格式 + 校验码算法
    私密.py              一对一房间与双向校验
    服务器.py            内置服务器（发布站点、私密接口、旧聊天室、/_search 接口、隧道）
    搜索引擎.py          扫描/搜索/导入/后端识别
    节点.py              多节点联网搜索（节点编码、节点清单、远程查询、并发汇总）
+   relay_server.py      中继服务端（serv00 等公网机器；Windows 也能 python relay_server.py --port 端口）
+   中继部署-serv00.md   中继部署步骤
    tests/               自动化测试（python3 -m unittest discover -s tests -v）
    应用/私密聊天/        私密聊天网页（手机/电脑都能开）
    应用/密码聊天室/      旧的密码聊天室网页
@@ -242,3 +250,14 @@
 问：本机的节点编码在哪看、能不能改？
 答：搜索引擎页面顶部和 /nodes 面板都能看到；存在 配置.json 的 node_code，
     想换编码把它删掉重启程序即可自动重新分配。别和别的电脑用同一个编码。
+
+问：Windows 上双击「启动.bat」一闪而过 / 提示找不到 Python？
+答：没装 Python 或装的时候没勾「Add python.exe to PATH」。去 python.org 装 Python 3.8 以上，
+    重装时勾上那个选项；然后在 cmd 里敲  python --version  能看到版本号就对了。
+    中文乱码时先敲  chcp 65001  （启动.bat 已经自动做了这一步）。
+
+问：Windows 上云电脑/穿透能连吗？
+答：cloudflared 从 cloudflared 官网下 Windows 版 exe（或 winget install Cloudflare.cloudflared），
+    放进 PATH 就能用；没有 cloudflared 会自动切 localhost.run（用 Windows 10/11 自带的 ssh）。
+    中继服务端 relay_server.py 在 Windows 上也能直接跑：
+        python relay_server.py --port 8766

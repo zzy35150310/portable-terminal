@@ -22,8 +22,18 @@
 ```bash
 git clone https://github.com/zzy35150310/portable-terminal.git
 cd portable-terminal
-open 启动.command          # 或者双击它
+open 启动.command          # Mac：或者双击它
 ```
+
+**Windows**：装 Python 3（python.org 安装时勾上 *Add python.exe to PATH*），然后双击 `启动.bat`，或在文件夹里打开 cmd / PowerShell：
+
+```bat
+启动.bat
+:: 或者
+py -3 主程序.py
+```
+
+`启动.bat` 会自动 `chcp 65001`（UTF-8）并依次找 `py -3` / `python`。Windows 上没有 termios，方向键菜单用 `msvcrt` 读键；剪贴板用系统自带的 `clip`（不行再用 PowerShell `Set-Clipboard`）；私密聊天输入用 `msvcrt.kbhit()/getwch()` 轮询；云电脑穿透用 cloudflared Windows 版或自带的 ssh（localhost.run）。`relay_server.py` 本来就是纯标准库，Windows 上 `python relay_server.py --port 8766` 一样能跑。
 
 第一次会让你选时区（输入编号回车），然后进主菜单：
 
@@ -121,13 +131,13 @@ python3 relay_server.py --port 8766 --data /tmp/relay_nodes.json
 python3 -m unittest discover -s tests -v
 ```
 
-覆盖：节点编码生成与持久化、分享串解析、`/_search` 接口（不泄露路径）、节点添加/删除、多节点并发汇总与坏节点跳过、渲染输出、起第二个真实服务进程模拟「另一台电脑」的端到端搜索；以及中继：登记/编码沿用/网址变更/过期过滤/口令/中继代查、客户端登记 + 拉清单 + 手动节点不被覆盖 + 中继挂了报错 + 全部节点连不上时回退中继代查。
+覆盖：节点编码生成与持久化、分享串解析、`/_search` 接口（不泄露路径）、节点添加/删除、多节点并发汇总与坏节点跳过、渲染输出、起第二个真实服务进程模拟「另一台电脑」的端到端搜索；以及中继：登记/编码沿用/网址变更/过期过滤/口令/中继代查、客户端登记 + 拉清单 + 手动节点不被覆盖 + 中继挂了报错 + 全部节点连不上时回退中继代查；Windows：`msvcrt` 键码解码（方向键/回车/Esc/Ctrl+C）、`_read_key` 走 msvcrt 分支、聊天字符轮询、`clip`+PowerShell 剪贴板回退、`启动.bat` 内容、`relay_server.py --port` 启动、拦掉 `termios/tty` 导入后主程序仍能导入并读键。
 
 ## 目录结构
 
 ```
-主程序.py        主菜单和交互（搜索引擎多节点命令、/share）
-服务器.py        HTTP 服务、房间、Token、隧道、/_search 节点接口
+主程序.py        主菜单和交互（搜索引擎多节点命令、/share、跨平台按键）
+服务器.py        HTTP 服务、房间、Token、隧道、/_search 节点接口、跨平台剪贴板
 私密.py          私密房间、校验码
 时钟.py          时区与时钟
 搜索引擎.py      内置搜索（search_scored 带分数）
@@ -136,6 +146,7 @@ relay_server.py  中继服务端（部署在 serv00 等公网机器，单文件�
 中继部署-serv00.md  中继部署步骤
 tests/           自动化测试（标准库 unittest）
 启动.command     macOS 双击启动
+启动.bat         Windows 双击启动（CRLF、chcp 65001、找 py/python）
 资源库/          内置成品：便签墙、番茄时钟、世界时钟、记账本、极简待办
 应用/            密码聊天室、私密聊天
 预览图/          截图
@@ -143,8 +154,8 @@ tests/           自动化测试（标准库 unittest）
 
 ## 说明
 
-- 只支持 macOS（依赖系统的 `.command` 双击启动；其它系统可手动 `python3 主程序.py`）
-- 需要 Python 3（macOS 自带）
+- 支持 macOS（双击 `启动.command`）和 Windows 10/11（双击 `启动.bat` 或 `py -3 主程序.py`）；Linux 可手动 `python3 主程序.py`
+- 需要 Python 3.8+（macOS 自带；Windows 从 python.org 安装并勾选 Add to PATH）
 - 发到公网用的是免费隧道，网址每次启动会变，退出时自动关闭
 
 ## License
