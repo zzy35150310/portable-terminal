@@ -382,13 +382,26 @@ def ensure_tunnel():
     if TUN.is_local_only():
         return TUN.ensure(SRV.port)
     if TUN.alive() and TUN.port == SRV.port:
+        _save_public_url(TUN.url)
         auto_relay(TUN.url)
         return TUN.url
     print(color("  ⏳ 正在申请免费公网网址（一般 5~30 秒）…", "d"))
     url = TUN.ensure(SRV.port)
     if url:
+        _save_public_url(url)
         auto_relay(url)
     return url
+
+
+def _save_public_url(url):
+    """把最近一次公网网址存进配置，手机搜索页用它拼分享链接"""
+    if not url or url.startswith("http://127.0.0.1"):
+        return
+    try:
+        if APP.CONFIG.get("public_url") != url:
+            APP.save_config(public_url=url)
+    except Exception:
+        pass
 
 
 def publish_dir(d, local_only=False):
@@ -1296,6 +1309,33 @@ def flow_settings():
 # ----------------------------------------------------------------------------
 # 主菜单
 # ----------------------------------------------------------------------------
+def flow_mobile_search():
+    """手机版网页搜索页：确保本地服务 + 公网隧道在跑，给出手机能打开的网址"""
+    clear()
+    header("手机搜索页")
+    try:
+        code = 节点.ensure_code()
+    except Exception:
+        code = ""
+    url = ensure_tunnel()
+    local = SRV.local_url() if SRV is not None else ""
+    print("  手机浏览器打开下面网址就能搜索（本机 + 已添加节点 + 中继）：")
+    print()
+    if local:
+        print("   " + color(local + "/_search-app", "b") + color("   （本机可开）", "d"))
+    if url and not url.startswith("http://127.0.0.1"):
+        link = url.rstrip("/") + "/_search-app"
+        print("   " + color(link, "b") + color("   （公网，手机用这个）", "d"))
+        copy_clip(link)
+        print(color("   已复制到剪贴板", "d"))
+        print()
+        print(color("  分享给别的电脑的节点串：%s@%s" % (code, url), "d"))
+    else:
+        print(color("  公网通道没连上，先在本机用；稍后再试", "y"))
+    print(color("  页面里能看到本机节点编码和分享链接；中继地址在电脑终端用 /relay 改。", "d"))
+    pause()
+
+
 def menu_loop():
     items = [
         "1  私密双向聊天    两方选时区 · 时间校验码互验 · 一对一聊天/传文件",
@@ -1304,11 +1344,12 @@ def menu_loop():
         "4  发布网站        把「我的网站」里的项目发到公网",
         "5  导入网站        导入前端/后端文件夹",
         "6  时区与设置      切时区 / 改昵称 / 改密码",
+        "7  手机搜索页      手机浏览器搜本机 + 多节点（走公网隧道）",
         "0  退出",
     ]
     while True:
         i = pick(items, "", "↑↓ 选择 · 回车确认 · 数字键也可以 · Esc 退出")
-        if i is None or i == 6:
+        if i is None or i == 7:
             return
         if i == 0:
             flow_private()
@@ -1322,6 +1363,8 @@ def menu_loop():
             flow_import()
         elif i == 5:
             flow_settings()
+        elif i == 6:
+            flow_mobile_search()
 
 
 def cleanup():

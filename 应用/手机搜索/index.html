@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1017">
+<title>手机搜索 · 便携终端</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  :root{
+    --bg:#0d1017; --panel:#151a24; --panel2:#1b2130;
+    --line:rgba(255,255,255,.09); --text:#e9edf5; --dim:#8993a6;
+    --accent:#4f8cff; --accent2:#7a5cff; --ok:#33d69f; --warn:#ffb020;
+  }
+  html,body{min-height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased; line-height:1.5;
+  }
+  .wrap{max-width:720px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 32px)}
+  header.page{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .logo{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;font-size:21px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 8px 22px rgba(79,140,255,.35);flex:0 0 auto}
+  header.page h1{font-size:19px;font-weight:600;letter-spacing:.3px}
+  header.page .sub{font-size:12.5px;color:var(--dim)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px}
+  .searchbar{display:flex;gap:8px;margin-bottom:10px}
+  .searchbar input{
+    flex:1;min-width:0;padding:13px 14px;border-radius:13px;font-size:16px;
+    background:var(--panel2);border:1px solid var(--line);color:var(--text);outline:none;
+  }
+  .searchbar input:focus{border-color:rgba(79,140,255,.7);box-shadow:0 0 0 4px rgba(79,140,255,.12)}
+  .searchbar input::placeholder{color:#5a6478}
+  .searchbar button{
+    flex:0 0 auto;padding:0 20px;border:0;border-radius:13px;font-size:15px;font-weight:600;color:#fff;cursor:pointer;
+    background:linear-gradient(135deg,var(--accent),#3a6fe0);box-shadow:0 6px 18px rgba(79,140,255,.32);
+  }
+  .searchbar button:active{transform:scale(.97)}
+  .searchbar button:disabled{opacity:.55}
+  .status{font-size:12.5px;color:var(--dim);min-height:18px;margin-top:2px}
+  .status.err{color:#ff7b7b}
+  .results{margin-top:14px;display:flex;flex-direction:column;gap:10px}
+  .item{padding:13px 14px;border-radius:14px;background:var(--panel);border:1px solid var(--line)}
+  .item .row{display:flex;align-items:center;gap:8px}
+  .item .emoji{font-size:20px;flex:0 0 auto}
+  .item .name{font-size:15.5px;font-weight:600;word-break:break-word}
+  .item .desc{font-size:13.5px;color:#b6bfd0;margin-top:7px;word-break:break-word}
+  .item .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .item .tag{font-size:11.5px;color:#9fb6ff;background:rgba(79,140,255,.12);border:1px solid rgba(79,140,255,.18);
+    border-radius:999px;padding:1px 8px}
+  .item .src{font-size:11.5px;color:var(--dim);margin-top:9px;word-break:break-all}
+  .badge{font-size:10.5px;color:#9fe8cf;background:rgba(51,214,159,.12);border:1px solid rgba(51,214,159,.25);
+    border-radius:999px;padding:1px 8px;margin-left:auto;flex:0 0 auto}
+  .badge.remote{color:#ffd68a;background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.25)}
+  .share{margin-top:16px}
+  .share h2{font-size:14px;font-weight:600;margin-bottom:10px}
+  .kv{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;margin-top:8px}
+  .kv .k{color:var(--dim);flex:0 0 auto}
+  .kv .v{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;word-break:break-all;
+    background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:5px 8px;flex:1 1 200px;min-width:0}
+  .kv .v.empty{color:#5a6478}
+  .copy{flex:0 0 auto;padding:7px 12px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);
+    color:var(--text);font-size:12.5px;cursor:pointer}
+  .copy:active{transform:scale(.97)}
+  .share .note{font-size:12px;color:var(--dim);margin-top:10px;line-height:1.7}
+  .foot{text-align:center;margin-top:22px;font-size:12px;color:var(--dim)}
+  .foot a{color:var(--accent);text-decoration:none}
+  .empty{padding:26px 10px;text-align:center;color:var(--dim);font-size:13.5px}
+  @media (max-width:360px){ .searchbar{padding:0} .searchbar button{padding:0 14px} header.page h1{font-size:17px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <div class="logo">🔎</div>
+    <div>
+      <h1>手机搜索</h1>
+      <div class="sub">搜本机软件 + 已连上的节点</div>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="searchbar">
+      <input id="q" type="search" placeholder="搜软件 / 网站 / 成品，例如：时钟" autocomplete="off" enterkeyhint="search">
+      <button id="go" type="button">搜索</button>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="results" id="results"></div>
+
+  <div class="card share">
+    <h2>📡 这台电脑</h2>
+    <div class="kv"><span class="k">节点编码</span><span class="v" id="code">…</span></div>
+    <div class="kv"><span class="k">分享链接</span><span class="v" id="share">…</span><button class="copy" id="copyShare" type="button">复制</button></div>
+    <div class="kv"><span class="k">中继</span><span class="v" id="relay" style="font-family:inherit">…</span></div>
+    <div class="kv"><span class="k">节点数</span><span class="v" id="nodes" style="font-family:inherit">…</span></div>
+    <div class="note" id="shareNote"></div>
+    <div class="note">别人连这台：打开「便携终端 → 搜索引擎 → /node add 编码@网址」，粘贴上面的分享链接。中继地址在电脑终端用 /relay 改。</div>
+  </div>
+
+  <div class="foot"><a href="/">← 回到主页</a></div>
+</div>
+
+<script>
+(function () {
+  var q = document.getElementById('q');
+  var go = document.getElementById('go');
+  var statusEl = document.getElementById('status');
+  var resultsEl = document.getElementById('results');
+  var info = null;
+
+  function setStatus(text, isErr) {
+    statusEl.textContent = text || '';
+    statusEl.className = 'status' + (isErr ? ' err' : '');
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+
+  function copyText(text, btn) {
+    if (!text) return;
+    function done(ok) {
+      var old = btn.textContent;
+      btn.textContent = ok ? '已复制' : '复制失败';
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { fallback(); });
+    } else {
+      fallback();
+    }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        done(ok);
+      } catch (e) { done(false); }
+    }
+  }
+
+  function loadInfo() {
+    fetch('/_search-app/api/info', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        info = d || {};
+        document.getElementById('code').textContent = d.code || '—';
+        var shareV = document.getElementById('share');
+        var shareTxt = d.share || '';
+        if (shareTxt) {
+          shareV.textContent = shareTxt;
+          shareV.className = 'v';
+        } else {
+          shareV.textContent = '（先在电脑上开公网隧道，或从公网网址打开本页）';
+          shareV.className = 'v empty';
+        }
+        document.getElementById('relay').textContent = d.relay_url ? (d.relay_state || d.relay_url) : '未设置（只用本机 + 手动节点）';
+        document.getElementById('nodes').textContent = (d.local_count || 0) + ' 个本机软件 · ' + (d.nodes || 0) + ' 个已添加节点';
+        document.getElementById('shareNote').textContent = d.local
+          ? '你现在是在电脑本机打开，分享链接需要从公网网址打开本页才会自动填上。'
+          : '把分享链接发给别人，对方就能连到这台电脑的搜索节点。';
+        var copyBtn = document.getElementById('copyShare');
+        copyBtn.onclick = function () { copyText(shareTxt, copyBtn); };
+      })
+      .catch(function () {
+        setStatus('连不上本机服务，刷新试试', true);
+      });
+  }
+
+  function renderResults(data) {
+    resultsEl.innerHTML = '';
+    var results = data.results || [];
+    var localCount = data.local_count || 0;
+    var remoteOk = 0;
+    (data.statuses || []).forEach(function (s) { if (s.ok) remoteOk++; });
+    var parts = ['本机 ' + localCount + ' 个'];
+    if ((data.statuses || []).length) parts.push('节点在线 ' + remoteOk + '/' + data.statuses.length);
+    parts.push('共 ' + results.length + ' 个结果');
+    setStatus(data.query ? ('「' + data.query + '」' + parts.join(' · ')) : parts.join(' · '), false);
+
+    if (!results.length) {
+      var e = el('div', 'card empty', '没找到。换一个词试试，比如：时钟 / 聊天 / 待办 / 便签');
+      resultsEl.appendChild(e);
+      return;
+    }
+    results.forEach(function (r) {
+      var card = el('div', 'item');
+      var row = el('div', 'row');
+      row.appendChild(el('span', 'emoji', r.emoji || '📦'));
+      row.appendChild(el('span', 'name', r.name || '(没有名字)'));
+      var badge = el('span', 'badge' + (r.local ? '' : ' remote'), r.local ? '本机' : ('节点 ' + ((r.node && r.node.code) || '?')));
+      row.appendChild(badge);
+      card.appendChild(row);
+      if (r.desc) card.appendChild(el('div', 'desc', r.desc));
+      if (r.tags && r.tags.length) {
+        var tags = el('div', 'tags');
+        r.tags.slice(0, 8).forEach(function (t) { tags.appendChild(el('span', 'tag', '#' + t)); });
+        card.appendChild(tags);
+      }
+      var srcText = r.local
+        ? ('来源：本机 · ' + (r.source || '内置') + (r.author ? ' · ' + r.author : ''))
+        : ('来源：节点 ' + ((r.node && r.node.code) || '?') + (r.node && r.node.name ? ' · ' + r.node.name : '') + (r.source ? ' · ' + r.source : ''));
+      card.appendChild(el('div', 'src', srcText));
+      resultsEl.appendChild(card);
+    });
+  }
+
+  function doSearch(text) {
+    var query = (text || q.value || '').trim();
+    if (!query) { setStatus('先输入要搜的词', true); q.focus(); return; }
+    go.disabled = true;
+    setStatus('搜索中…（会问一圈节点，最多几秒）', false);
+    fetch('/_search-app/api/search?q=' + encodeURIComponent(query), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.ok) { setStatus((d && d.error) || '搜索失败', true); return; }
+        renderResults(d);
+      })
+      .catch(function () { setStatus('搜索失败：连不上本机服务', true); })
+      .finally(function () { go.disabled = false; });
+  }
+
+  go.addEventListener('click', function () { doSearch(); });
+  q.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+  });
+
+  loadInfo();
+  var m = new URLSearchParams(location.search).get('q');
+  if (m) { q.value = m; doSearch(m); }
+})();
+</script>
+</body>
+</html>

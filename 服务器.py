@@ -42,6 +42,7 @@ APP_DIR = os.path.join(BASE, "应用")
 CHAT_SITE = os.path.join(APP_DIR, "密码聊天室")
 PV_SITE = os.path.join(APP_DIR, "私密聊天")
 MY_SITES_DIR = os.path.join(BASE, "我的网站")
+SEARCH_APP_PAGE = os.path.join(APP_DIR, "手机搜索", "index.html")
 LIB_DIR = os.path.join(BASE, "资源库", "成品")
 
 MAX_UPLOAD = 300 * 1024 * 1024      # 单个文件最大 300MB
@@ -656,6 +657,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"ok": False, "error": "接口不存在"})
         if path in ("/_search", "/_search/"):
             return self.search_api()
+        if path in ("/_search-app", "/_search-app/"):
+            return self.search_app_page()
+        if path == "/_search-app/api/info":
+            return self.search_app_info()
+        if path == "/_search-app/api/search":
+            return self.search_app_search()
         if self._proxy("GET"):
             return
         return self.serve_static(path)
@@ -664,6 +671,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/_search", "/_search/"):
             return self.search_api()
+        if path in ("/_search-app", "/_search-app/"):
+            return self.search_app_page()
         if not path.startswith("/_pv/") and not path.startswith("/_chat/") and self._proxy("HEAD"):
             return
         return self.serve_static(path)
@@ -749,6 +758,134 @@ class Handler(BaseHTTPRequestHandler):
             })
         info.update({"query": q, "total": len(entries), "count": len(out), "results": out})
         return self._json(200, info)
+
+    # ---------- 手机版网页搜索 ----------
+    def search_app_page(self):
+        """GET /_search-app  手机友好的搜索页（单文件 HTML/CSS/JS，无外部依赖）"""
+        try:
+            with open(SEARCH_APP_PAGE, "r", encoding="utf-8") as f:
+                html = f.read()
+        except Exception as e:
+            return self._send(500, "搜索页文件读不到：%s" % e, "text/plain; charset=utf-8")
+        return self._send(200, html, "text/html; charset=utf-8")
+
+    def _web_public_origin(self):
+        """根据请求 Host 猜当前访问用的网址；返回 (origin, 是否本机)"""
+        host = str(self.headers.get("Host") or "").strip()
+        if not host:
+            return "", True
+        low = host.lower().split(":")[0]
+        is_local = low in ("127.0.0.1", "localhost", "::1", "[::1]") or low.startswith(("192.168.", "10."))
+        fwd = str(self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if fwd in ("http", "https"):
+            scheme = fwd
+        else:
+            scheme = "http" if is_local else "https"
+        return "%s://%s" % (scheme, host), is_local
+
+    def search_app_info(self):
+        """GET /_search-app/api/info  节点编码 / 分享链接 / 中继状态（只读）"""
+        try:
+            code = 节点.ensure_code()
+        except Exception:
+            code = ""
+        origin, is_local = self._web_public_origin()
+        saved_public = 节点.normalize_url(CONFIG.get("public_url") or "")
+        pub = origin if (origin and not is_local) else saved_public
+        share = ("%s@%s" % (code, pub)) if (code and pub) else ""
+        out = {
+            "ok": True,
+            "code": code,
+            "name": str(CONFIG.get("nickname") or "主人"),
+            "share": share,
+            "share_url": pub,
+            "local": bool(is_local),
+            "relay_url": 节点.relay_url(),
+            "relay_state": 节点.relay_status(),
+            "nodes": len(节点.list_nodes()),
+        }
+        try:
+            out["local_count"] = len(搜索引擎.scan())
+        except Exception:
+            out["local_count"] = 0
+        return self._json(200, out)
+
+    def search_app_search(self):
+        """GET /_search-app/api/search?q=关键词  本机 + 已配置节点 + 中继汇总搜索"""
+        qs = self._qs()
+        q = (qs.get("q") or [""])[0]
+        q = re.sub(r"[\x00-\x1f\x7f]", " ", q)[:100].strip()
+        if not q:
+            return self._json(200, {"ok": True, "query": "", "results": [], "count": 0,
+                                    "local_count": 0, "statuses": []})
+        try:
+            entries = 搜索引擎.scan()
+            local_scored = 搜索引擎.search_scored(entries, q)
+        except Exception as e:
+            return self._json(500, {"ok": False, "error": "搜索失败：%s" % e})
+
+        # 配了中继就先拉一次全网节点清单（节点.py 内部有 20 秒节流，失败不影响本机搜索）
+        try:
+            节点.sync_relay()
+        except Exception:
+            pass
+        try:
+            mine = 节点.ensure_code()
+        except Exception:
+            mine = ""
+        nodes = [n for n in 节点.list_nodes() if n.get("code") != mine]
+        remote, statuses = [], []
+        if nodes:
+            try:
+                remote, statuses = 节点.query_nodes(nodes, q, timeout=节点.DEFAULT_TIMEOUT)
+            except Exception:
+                remote, statuses = [], []
+            if 节点.relay_url() and statuses and not any(s.get("ok") for s in statuses):
+                try:
+                    relayed, rst = 节点.relay_search(q, timeout=节点.DEFAULT_TIMEOUT + 2.0)
+                except Exception:
+                    relayed, rst = [], []
+                if relayed:
+                    remote, statuses = relayed, rst
+
+        merged = []
+        for score, e in local_scored:
+            c = dict(e)
+            c["_score"] = float(score)
+            c["_local"] = True
+            merged.append(c)
+        merged.extend(remote)
+        merged.sort(key=lambda x: (-float(x.get("_score") or 0), -float(x.get("added") or 0), str(x.get("name") or "")))
+
+        out = []
+        for e in merged[:50]:
+            is_local = bool(e.get("_local"))
+            nd = e.get("_node") if isinstance(e.get("_node"), dict) else {}
+            out.append({
+                "id": str(e.get("id") or ""),
+                "name": str(e.get("name") or ""),
+                "emoji": str(e.get("emoji") or "📦"),
+                "desc": str(e.get("desc") or ""),
+                "tags": [str(t) for t in (e.get("tags") or [])][:12],
+                "kind": str(e.get("kind") or ""),
+                "source": str(e.get("source") or ""),
+                "version": str(e.get("version") or "1.0"),
+                "author": str(e.get("author") or ""),
+                "added": float(e.get("added") or 0),
+                "local": is_local,
+                "node": {"code": str(nd.get("code") or ""), "name": str(nd.get("name") or "")},
+            })
+        sts = []
+        for st in statuses:
+            if isinstance(st, dict):
+                sts.append({"ok": bool(st.get("ok")), "code": str(st.get("code") or ""),
+                            "name": str(st.get("name") or ""), "count": int(st.get("count") or 0),
+                            "error": str(st.get("error") or "")})
+        return self._json(200, {
+            "ok": True, "query": q, "results": out, "count": len(out),
+            "local_count": len(local_scored), "statuses": sts,
+            "relay": bool(节点.relay_url()),
+        })
 
     # ---------- 多人聊天接口（原功能） ----------
     def api_login(self):
