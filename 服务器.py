@@ -11,9 +11,12 @@
 
 import os
 import sys
+import io
 import json
 import time
 import uuid
+import zipfile
+import tempfile
 import socket
 import shutil
 import threading
@@ -476,6 +479,263 @@ def pv_orig_name(stored):
 
 
 # ----------------------------------------------------------------------------
+# 手机「快速导入网站」：上传 zip / html → 解压到 我的网站/<名字>/
+# ----------------------------------------------------------------------------
+MAX_IMPORT_SIZE = 50 * 1024 * 1024           # 上传文件最大 50MB
+MAX_IMPORT_FILES = 500                        # zip 里最多 500 个文件
+MAX_IMPORT_UNCOMPRESSED = 120 * 1024 * 1024   # 解压后总大小上限（防压缩炸弹）
+MAX_IMPORT_SINGLE = 40 * 1024 * 1024          # 单个文件解压上限
+
+
+class _ImportError(Exception):
+    pass
+
+
+def _upload_basename(raw):
+    s = str(raw or "").replace("\\", "/").split("/")[-1].strip().strip('"').strip("'")
+    s = re.sub(r"[\x00-\x1f\x7f]", "", s)
+    return s[:120]
+
+
+def _unique_site_name(root, base):
+    name = base
+    i = 2
+    while os.path.exists(os.path.join(root, name)):
+        name = "%s-%d" % (base, i)
+        i += 1
+    return name
+
+
+def _zip_rel_parts(name):
+    """zip 内路径 -> 安全的路径分段列表；不安全返回 None"""
+    nm = str(name or "").replace("\\", "/")
+    if not nm or "\x00" in nm or nm.startswith("/") or re.match(r"^[A-Za-z]:", nm):
+        return None
+    parts = [p for p in nm.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        return None
+    return parts
+
+
+def _extract_zip_bytes(data, out_dir):
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise _ImportError("这个压缩包打不开（可能损坏了，或者不是 zip 格式）")
+    with zf:
+        infos = zf.infolist()
+        if not infos:
+            raise _ImportError("压缩包是空的")
+        if len(infos) > MAX_IMPORT_FILES:
+            raise _ImportError("压缩包里文件太多啦（最多 %d 个）" % MAX_IMPORT_FILES)
+        total = 0
+        for i in infos:
+            total += max(0, int(i.file_size or 0))
+            if int(i.file_size or 0) > MAX_IMPORT_SINGLE:
+                raise _ImportError("压缩包里有单个文件超过 40MB，太大了")
+            if total > MAX_IMPORT_UNCOMPRESSED:
+                raise _ImportError("压缩包解压后太大（超过 120MB），换个小的吧")
+
+        files = []
+        for i in infos:
+            if i.is_dir():
+                continue
+            parts = _zip_rel_parts(i.filename)
+            if parts is None:
+                raise _ImportError("压缩包里含有不安全的路径：%s" % str(i.filename)[:80])
+            if not parts:
+                continue
+            if parts[0] == "__MACOSX" or parts[-1] in (".DS_Store", "Thumbs.db"):
+                continue
+            mode = (i.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise _ImportError("压缩包里含有符号链接/快捷方式，先删掉再传")
+            files.append((i, parts))
+        if not files:
+            raise _ImportError("压缩包里没有网页文件")
+
+        def is_index(p):
+            return len(p) == 1 and p[0].lower() == "index.html"
+        if not any(is_index(p) for _, p in files):
+            firsts = set(p[0] for _, p in files)
+            if len(firsts) == 1:
+                only = firsts.pop()
+                if all(len(p) > 1 for _, p in files):
+                    files = [(i, p[1:]) for i, p in files]
+
+        htmls = [p for _, p in files if p[-1].lower().endswith((".html", ".htm"))]
+        if not htmls:
+            raise _ImportError("压缩包里没有 index.html 或 .html 网页文件")
+        has_index = any(is_index(p) for _, p in files)
+        entry_html = min(htmls, key=len) if not has_index else None
+
+        out_real = os.path.realpath(out_dir)
+        written = 0
+        for i, parts in files:
+            full = os.path.join(out_dir, *parts)
+            real = os.path.realpath(full)
+            if not (real == out_real or real.startswith(out_real + os.sep)):
+                raise _ImportError("压缩包里含有不安全的路径：%s" % str(i.filename)[:80])
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with zf.open(i) as src, open(full, "wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > MAX_IMPORT_UNCOMPRESSED:
+                        raise _ImportError("压缩包解压后太大（超过 120MB），换个小的吧")
+                    dst.write(chunk)
+        if entry_html is not None:
+            src_path = os.path.join(out_dir, *entry_html)
+            dst_path = os.path.join(out_dir, "index.html")
+            if os.path.exists(dst_path):
+                raise _ImportError("压缩包里有多个入口网页，请把想要的那个改名为 index.html")
+            shutil.copyfile(src_path, dst_path)
+
+
+def _write_site_info(dest_dir, base, ext, had_info=False):
+    now = time.time()
+    info_path = os.path.join(dest_dir, 搜索引擎.INFO_FILE)
+    info = {}
+    if had_info:
+        try:
+            with open(info_path, "r", encoding="utf-8") as f:
+                got = json.load(f)
+            if isinstance(got, dict):
+                info = got
+        except Exception:
+            info = {}
+    name = str(info.get("name") or base).strip() or base
+    tags = info.get("tags") if isinstance(info.get("tags"), list) else None
+    if not tags:
+        tags = ["导入", "手机", "网页"]
+    desc = str(info.get("desc") or "").strip()
+    if not desc:
+        desc = "手机导入的网页" if ext != ".zip" else "手机导入的网站（%s）" % base
+    out = {
+        "name": name[:60],
+        "emoji": str(info.get("emoji") or "🌐")[:8],
+        "desc": desc[:200],
+        "tags": [str(t) for t in tags][:8],
+        "author": str(info.get("author") or "我")[:40],
+        "version": str(info.get("version") or "1.0")[:20],
+        "added": now,
+    }
+    with open(info_path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    try:
+        with open(os.path.join(dest_dir, 搜索引擎.IMPORT_FILE), "w", encoding="utf-8") as f:
+            json.dump({"added": now, "from": "手机上传"}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def import_site_upload(filename, data, dest_root=None):
+    """把手机上传的 zip / html 落到 我的网站/<名字>/。返回 (ok, dict 或 中文错误文字)"""
+    root = dest_root or MY_SITES_DIR
+    fn = _upload_basename(filename)
+    if not data:
+        return False, "文件是空的，重新选一下"
+    if len(data) > MAX_IMPORT_SIZE:
+        return False, "文件太大啦（最大 50MB）"
+    ext = os.path.splitext(fn)[1].lower()
+    if ext not in (".zip", ".html", ".htm"):
+        return False, "只支持 .zip 压缩包或 .html 网页文件"
+    stem = os.path.splitext(fn)[0]
+    if not stem:
+        stem = "导入网站"
+    base = 搜索引擎._safe_dirname(stem) or "导入网站"
+    if not os.path.isdir(root):
+        os.makedirs(root, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".import-", dir=root)
+    try:
+        if ext == ".zip":
+            _extract_zip_bytes(data, tmp)
+        else:
+            with open(os.path.join(tmp, "index.html"), "wb") as f:
+                f.write(data)
+        had_info = os.path.isfile(os.path.join(tmp, 搜索引擎.INFO_FILE))
+        try:
+            with open(os.path.join(tmp, 搜索引擎.INFO_FILE), "r", encoding="utf-8") as f:
+                got_info = json.load(f)
+            if not isinstance(got_info, dict):
+                got_info = {}
+        except Exception:
+            got_info = {}
+        # 显示名字优先用上传文件名（和文件夹同名）
+        got_info["name"] = base if not str(got_info.get("name") or "").strip() else str(got_info["name"]).strip()
+        # 若 zip 里的信息没有名字，也落成 base
+        if not str(got_info.get("name") or "").strip():
+            got_info["name"] = base
+        with open(os.path.join(tmp, 搜索引擎.INFO_FILE), "w", encoding="utf-8") as f:
+            json.dump(got_info, f, ensure_ascii=False, indent=2)
+        _write_site_info(tmp, base, ext, had_info=True)
+        if not os.path.isfile(os.path.join(tmp, "index.html")):
+            raise _ImportError("压缩包里没有 index.html，也没有能当首页的 .html 文件")
+        name = _unique_site_name(root, base)
+        dest = os.path.join(root, name)
+        os.rename(tmp, dest)
+        tmp = ""
+        count = 0
+        for _, _, fs in os.walk(dest):
+            count += len(fs)
+        return True, {
+            "name": name,
+            "id": "mine:" + name,
+            "url": "/_site/" + urllib.parse.quote(name) + "/",
+            "files": count,
+            "kind": "zip" if ext == ".zip" else "html",
+        }
+    except _ImportError as e:
+        return False, str(e)
+    except Exception as e:
+        return False, "导入失败：%s" % e
+    finally:
+        if tmp and os.path.isdir(tmp):
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def parse_multipart_file(content_type, body):
+    """从 multipart/form-data 里取第一个带 filename 的文件 -> (filename, data)"""
+    m = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', str(content_type or ""), re.I)
+    if not m:
+        return None, None
+    boundary = (m.group(1) or m.group(2) or "").strip()
+    if not boundary:
+        return None, None
+    delim = b"--" + boundary.encode("latin-1", "replace")
+    for part in body.split(delim)[1:]:
+        if part.startswith(b"--"):
+            break
+        if part.startswith(b"\r\n"):
+            part = part[2:]
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        head_text = head.decode("utf-8", "replace")
+        fm = re.search(r'filename="([^"]*)"', head_text)
+        if fm:
+            return _upload_basename(fm.group(1)), data
+        fm2 = re.search(r"filename\*=UTF-8''([^;\s]+)", head_text, re.I)
+        if fm2:
+            return _upload_basename(urllib.parse.unquote(fm2.group(1))), data
+    return None, None
+
+
+def _open_url_for_entry(e):
+    kind = str(e.get("kind") or "")
+    eid = str(e.get("id") or "")
+    if kind == "mine" and eid.startswith("mine:"):
+        return "/_site/" + urllib.parse.quote(eid[len("mine:"):]) + "/"
+    if kind == "library" and eid.startswith("library:"):
+        return "/_lib/" + urllib.parse.quote(eid[len("library:"):]) + "/"
+    return ""
+
+
+# ----------------------------------------------------------------------------
 # HTTP 处理
 # ----------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -663,6 +923,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.search_app_info()
         if path == "/_search-app/api/search":
             return self.search_app_search()
+        if path.startswith("/_site/"):
+            return self.serve_named_site(MY_SITES_DIR, path[len("/_site/"):])
+        if path.startswith("/_lib/"):
+            return self.serve_named_site(搜索引擎.LIB_DIR, path[len("/_lib/"):])
         if self._proxy("GET"):
             return
         return self.serve_static(path)
@@ -673,6 +937,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.search_api()
         if path in ("/_search-app", "/_search-app/"):
             return self.search_app_page()
+        if path.startswith("/_site/"):
+            return self.serve_named_site(MY_SITES_DIR, path[len("/_site/"):])
+        if path.startswith("/_lib/"):
+            return self.serve_named_site(搜索引擎.LIB_DIR, path[len("/_lib/"):])
         if not path.startswith("/_pv/") and not path.startswith("/_chat/") and self._proxy("HEAD"):
             return
         return self.serve_static(path)
@@ -687,6 +955,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_send()
         if path == "/_chat/api/upload":
             return self.api_upload()
+        if path == "/_search-app/api/import":
+            return self.search_app_import()
         if path == "/_chat/api/logout":
             t = self._token()
             with TOKENS_LOCK:
@@ -803,6 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
             "relay_url": 节点.relay_url(),
             "relay_state": 节点.relay_status(),
             "nodes": len(节点.list_nodes()),
+            "max_import_mb": MAX_IMPORT_SIZE // (1024 * 1024),
         }
         try:
             out["local_count"] = len(搜索引擎.scan())
@@ -874,6 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
                 "added": float(e.get("added") or 0),
                 "local": is_local,
                 "node": {"code": str(nd.get("code") or ""), "name": str(nd.get("name") or "")},
+                "open": _open_url_for_entry(e) if is_local else "",
             })
         sts = []
         for st in statuses:
@@ -886,6 +1158,50 @@ class Handler(BaseHTTPRequestHandler):
             "local_count": len(local_scored), "statuses": sts,
             "relay": bool(节点.relay_url()),
         })
+
+    def search_app_import(self):
+        """POST /_search-app/api/import  手机上传 zip / html 导入到 我的网站/"""
+        ctype = str(self.headers.get("Content-Type") or "")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        hard_limit = MAX_IMPORT_SIZE + 2 * 1024 * 1024
+        if n > hard_limit:
+            self.close_connection = True
+            return self._json(413, {"ok": False, "error": "文件太大啦，最大 50MB"})
+        if n <= 0:
+            return self._json(400, {"ok": False, "error": "没有收到文件，重新选一下"})
+        data = self._body(hard_limit)
+        filename = ""
+        if "multipart/form-data" in ctype.lower():
+            filename, filedata = parse_multipart_file(ctype, data)
+            if filedata is None:
+                return self._json(400, {"ok": False, "error": "上传内容里没有找到文件"})
+            data = filedata
+        else:
+            qs = self._qs()
+            filename = (qs.get("filename") or [""])[0] or str(self.headers.get("X-Filename") or "")
+            filename = urllib.parse.unquote(filename)
+        ok, res = import_site_upload(filename, data)
+        if not ok:
+            return self._json(400, {"ok": False, "error": res})
+        out = {"ok": True}
+        out.update(res)
+        return self._json(200, out)
+
+    def serve_named_site(self, base_root, rest):
+        """GET /_site/<名字>/... 和 /_lib/<名字>/...：只读预览 我的网站 / 成品库 里的某个站点"""
+        rel = urllib.parse.unquote(rest)
+        parts = rel.split("/", 1)
+        name = parts[0].strip()
+        if not name or name in (".", "..") or "/" in name or chr(92) in name:
+            return self._send(404, "找不到这个网站", "text/plain; charset=utf-8")
+        root_dir = os.path.join(base_root, name)
+        if not os.path.isdir(root_dir):
+            return self._send(404, "找不到这个网站：%s" % name, "text/plain; charset=utf-8")
+        sub = "/" + (parts[1] if len(parts) > 1 else "")
+        return self.serve_static(sub, root_dir)
 
     # ---------- 多人聊天接口（原功能） ----------
     def api_login(self):
@@ -1208,8 +1524,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_file(full, pv_orig_name(stored))
 
     # ---------- 静态文件 ----------
-    def serve_static(self, path):
-        root_dir = current_site()
+    def serve_static(self, path, root_dir=None):
+        root_dir = root_dir or current_site()
         rel = urllib.parse.unquote(path).lstrip("/")
         if not rel:
             rel = "index.html"

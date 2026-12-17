@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0d1c">
+<title>霓虹井字棋</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%}
+  body{background:radial-gradient(circle at 50% 16%,#1b2145 0%,#0a0d1c 55%,#05060d 100%);color:#e8eeff;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px 12px;user-select:none}
+  .wrap{width:min(94vw,420px);display:flex;flex-direction:column;gap:12px}
+  .title{font-size:23px;font-weight:800;letter-spacing:1px;text-align:center;background:linear-gradient(90deg,#4de3ff,#8f8bff,#ff7ad9);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .score{display:flex;justify-content:center;gap:10px;font-size:13px}
+  .score div{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:6px 14px;text-align:center}
+  .score span{display:block;font-size:10.5px;color:#8b97c4}
+  .score b{font-size:17px}
+  .score .x b{color:#4de3ff;text-shadow:0 0 10px rgba(77,227,255,.6)}
+  .score .o b{color:#ff7ad9;text-shadow:0 0 10px rgba(255,122,217,.6)}
+  .score .d b{color:#ffd166}
+  .turn{text-align:center;font-size:14px;color:#b8c4e8;min-height:20px}
+  .board{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px;border-radius:18px;background:#0d1228;
+    border:1px solid rgba(90,120,255,.28);box-shadow:0 0 44px rgba(77,227,255,.1),0 18px 46px rgba(0,0,0,.55)}
+  .cell{aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:14px;
+    background:linear-gradient(145deg,#1a2348,#141b38);border:1px solid rgba(120,150,255,.16);
+    font-size:clamp(44px,15vw,76px);font-weight:900;cursor:pointer;transition:background .15s,transform .1s}
+  .cell:active{transform:scale(.97)}
+  .cell.X{color:#4de3ff;text-shadow:0 0 18px rgba(77,227,255,.7)}
+  .cell.O{color:#ff7ad9;text-shadow:0 0 18px rgba(255,122,217,.7)}
+  .cell.win{background:linear-gradient(145deg,#1d4a5a,#1b2f5c);border-color:rgba(92,255,192,.8);box-shadow:0 0 22px rgba(92,255,192,.55)}
+  .hint{text-align:center;font-size:12.5px;color:#7c88b8;line-height:1.7}
+  .btns{display:flex;justify-content:center;gap:10px}
+  button{padding:10px 24px;border:0;border-radius:999px;font-size:14.5px;font-weight:700;color:#06101c;cursor:pointer;
+    background:linear-gradient(135deg,#4de3ff,#6f8bff);box-shadow:0 0 20px rgba(77,227,255,.38);font-family:inherit}
+  button:active{transform:scale(.96)}
+  button.ghost{background:rgba(255,255,255,.08);color:#dbe4ff;box-shadow:none;border:1px solid rgba(255,255,255,.16)}
+  .overlay{position:fixed;inset:0;background:rgba(5,7,16,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}
+  .overlay.hidden{display:none}
+  .panel{width:min(86vw,340px);background:#111731;border:1px solid rgba(120,140,255,.3);border-radius:22px;padding:26px 22px;text-align:center}
+  .panel h2{font-size:23px;margin-bottom:10px;background:linear-gradient(90deg,#4de3ff,#ff7ad9);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .panel p{font-size:13.5px;color:#9aa6d4;line-height:1.7;margin-bottom:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">霓虹井字棋</div>
+  <div class="score">
+    <div class="x"><span>你 (X)</span><b id="wins">0</b></div>
+    <div class="d"><span>平局</span><b id="draws">0</b></div>
+    <div class="o"><span>电脑 (O)</span><b id="losses">0</b></div>
+  </div>
+  <div class="turn" id="turn">你先走：点一个格子放 X</div>
+  <div class="board" id="board"></div>
+  <div class="btns"><button id="restartBtn">重新开始</button></div>
+  <div class="hint">你拿 X，电脑拿 O，看谁先连成三格一条线<br>电脑偶尔会犯错，抓住机会赢它！</div>
+</div>
+
+<div class="overlay hidden" id="overlay">
+  <div class="panel">
+    <h2 id="ovTitle">你赢了！</h2>
+    <p id="ovSub"></p>
+    <div class="btns"><button id="ovBtn">再来一局</button><button class="ghost" id="ovClose">看看棋盘</button></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var LINES = [
+    [0, 1, 2], [3, 4, 5], [6, 7, 8],
+    [0, 3, 6], [1, 4, 7], [2, 5, 8],
+    [0, 4, 8], [2, 4, 6]
+  ];
+  var boardEl = document.getElementById('board');
+  var turnEl = document.getElementById('turn');
+  var overlay = document.getElementById('overlay');
+  var ovTitle = document.getElementById('ovTitle');
+  var ovSub = document.getElementById('ovSub');
+
+  var board = ['', '', '', '', '', '', '', '', ''];
+  var over = false;
+  var busy = false;
+  var stats = { wins: 0, losses: 0, draws: 0 };
+  try {
+    var saved = JSON.parse(localStorage.getItem('neonttt_stats') || '{}');
+    if (saved && typeof saved === 'object') {
+      stats.wins = saved.wins || 0;
+      stats.losses = saved.losses || 0;
+      stats.draws = saved.draws || 0;
+    }
+  } catch (e) {}
+
+  function saveStats() {
+    try { localStorage.setItem('neonttt_stats', JSON.stringify(stats)); } catch (e) {}
+    document.getElementById('wins').textContent = stats.wins;
+    document.getElementById('losses').textContent = stats.losses;
+    document.getElementById('draws').textContent = stats.draws;
+  }
+
+  function render() {
+    var html = '';
+    for (var i = 0; i < 9; i++) {
+      html += '<div class="cell ' + (board[i] || '') + '" data-i="' + i + '">' + board[i] + '</div>';
+    }
+    boardEl.innerHTML = html;
+  }
+
+  function winner(b) {
+    for (var i = 0; i < LINES.length; i++) {
+      var l = LINES[i];
+      if (b[l[0]] && b[l[0]] === b[l[1]] && b[l[1]] === b[l[2]]) {
+        return { who: b[l[0]], line: l };
+      }
+    }
+    if (b.indexOf('') === -1) return { who: 'D', line: null };
+    return null;
+  }
+
+  function minimax(b, isAI, depth) {
+    var w = winner(b);
+    if (w) {
+      if (w.who === 'O') return 10 - depth;
+      if (w.who === 'X') return depth - 10;
+      return 0;
+    }
+    var best = isAI ? -Infinity : Infinity;
+    for (var i = 0; i < 9; i++) {
+      if (b[i] !== '') continue;
+      b[i] = isAI ? 'O' : 'X';
+      var s = minimax(b, !isAI, depth + 1);
+      b[i] = '';
+      if (isAI) best = Math.max(best, s);
+      else best = Math.min(best, s);
+    }
+    return best;
+  }
+
+  function aiMove() {
+    var empties = [];
+    for (var i = 0; i < 9; i++) if (board[i] === '') empties.push(i);
+    if (!empties.length) return;
+    var pick;
+    // 20% 随机（偶尔放水，小孩有机会赢），其余走最优
+    if (Math.random() < 0.2) {
+      pick = empties[Math.floor(Math.random() * empties.length)];
+    } else {
+      var bestScore = -Infinity;
+      var bestMoves = [];
+      for (var k = 0; k < empties.length; k++) {
+        var idx = empties[k];
+        board[idx] = 'O';
+        var sc = minimax(board, false, 1);
+        board[idx] = '';
+        if (sc > bestScore) { bestScore = sc; bestMoves = [idx]; }
+        else if (sc === bestScore) bestMoves.push(idx);
+      }
+      pick = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+    }
+    board[pick] = 'O';
+    render();
+    afterMove();
+  }
+
+  function highlight(line) {
+    if (!line) return;
+    line.forEach(function (i) {
+      var el = boardEl.querySelector('[data-i="' + i + '"]');
+      if (el) el.classList.add('win');
+    });
+  }
+
+  function afterMove() {
+    var w = winner(board);
+    if (!w) {
+      busy = false;
+      turnEl.textContent = '轮到你啦：点一个格子放 X';
+      return;
+    }
+    over = true;
+    busy = false;
+    if (w.who === 'X') {
+      stats.wins++;
+      highlight(w.line);
+      turnEl.textContent = '你赢了！';
+      ovTitle.textContent = '🎉 你赢了！';
+      ovSub.textContent = '漂亮的三个连成线！电脑可不服气，再来一局吧。';
+    } else if (w.who === 'O') {
+      stats.losses++;
+      highlight(w.line);
+      turnEl.textContent = '电脑赢了，再来一局！';
+      ovTitle.textContent = '🤖 电脑赢了';
+      ovSub.textContent = '别灰心，电脑偶尔会失误，再挑战一次！';
+    } else {
+      stats.draws++;
+      turnEl.textContent = '平局！';
+      ovTitle.textContent = '🤝 平局';
+      ovSub.textContent = '势均力敌！再来一局分个胜负。';
+    }
+    saveStats();
+    setTimeout(function () { overlay.classList.remove('hidden'); }, 350);
+  }
+
+  function playerMove(i) {
+    if (over || busy) return;
+    if (board[i] !== '') return;
+    board[i] = 'X';
+    render();
+    var w = winner(board);
+    if (w) { afterMove(); return; }
+    busy = true;
+    turnEl.textContent = '电脑思考中…';
+    setTimeout(function () {
+      aiMove();
+    }, 350);
+  }
+
+  boardEl.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('.cell') : null;
+    if (!t) return;
+    playerMove(parseInt(t.dataset.i, 10));
+  });
+
+  function newGame() {
+    board = ['', '', '', '', '', '', '', '', ''];
+    over = false;
+    busy = false;
+    overlay.classList.add('hidden');
+    turnEl.textContent = '你先走：点一个格子放 X';
+    render();
+  }
+
+  document.getElementById('restartBtn').addEventListener('click', newGame);
+  document.getElementById('ovBtn').addEventListener('click', newGame);
+  document.getElementById('ovClose').addEventListener('click', function () {
+    overlay.classList.add('hidden');
+  });
+
+  saveStats();
+  render();
+})();
+</script>
+</body>
+</html>

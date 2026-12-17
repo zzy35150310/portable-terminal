@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0d1c">
+<title>霓虹扫雷</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%}
+  body{background:radial-gradient(circle at 50% 16%,#1b2145 0%,#0a0d1c 55%,#05060d 100%);color:#e8eeff;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px 12px;user-select:none}
+  .wrap{width:min(94vw,440px);display:flex;flex-direction:column;gap:12px}
+  .title{font-size:23px;font-weight:800;letter-spacing:1px;text-align:center;background:linear-gradient(90deg,#4de3ff,#8f8bff,#ff7ad9);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .chips{display:flex;gap:6px}
+  .chip{padding:7px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);
+    color:#b8c4e8;font-size:12.5px;cursor:pointer;font-family:inherit}
+  .chip.on{background:rgba(77,227,255,.16);border-color:rgba(77,227,255,.55);color:#bff3ff}
+  .stats{display:flex;gap:12px;font-size:13px;color:#9aa6d4}
+  .stats b{color:#ffd166}
+  .board{display:grid;gap:3px;width:100%;padding:10px;border-radius:16px;background:#0d1228;border:1px solid rgba(90,120,255,.28);
+    box-shadow:0 0 40px rgba(77,227,255,.1),0 16px 40px rgba(0,0,0,.5);
+    grid-template-columns:repeat(var(--cols,9),1fr);--fs:calc(min(94vw,420px) / var(--cols,9) * .46)}
+  .c{aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:5px;font-weight:700;
+    font-size:var(--fs);background:linear-gradient(145deg,#1a2348,#141b38);border:1px solid rgba(120,150,255,.14);
+    color:#d7e2ff;cursor:pointer;transition:background .1s;line-height:1}
+  .c:active{background:#24306a}
+  .c.open{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.06)}
+  .c.n1{color:#4de3ff}
+  .c.n2{color:#5cffc0}
+  .c.n3{color:#ffd166}
+  .c.n4{color:#c3a6ff}
+  .c.n5{color:#ff9d5c}
+  .c.n6{color:#ff7ad9}
+  .c.n7{color:#ff6b6b}
+  .c.n8{color:#a0a8c4}
+  .c.flag{background:rgba(255,122,217,.12);border-color:rgba(255,122,217,.35)}
+  .c.mine{background:rgba(255,80,80,.25);border-color:rgba(255,80,80,.5)}
+  .c.hit{background:#ff4d4d;color:#fff}
+  .modebtns{display:flex;gap:8px;justify-content:center}
+  button{padding:10px 20px;border:0;border-radius:999px;font-size:14px;font-weight:700;color:#06101c;cursor:pointer;
+    background:linear-gradient(135deg,#4de3ff,#6f8bff);box-shadow:0 0 18px rgba(77,227,255,.34);font-family:inherit}
+  button:active{transform:scale(.96)}
+  button.ghost{background:rgba(255,255,255,.08);color:#dbe4ff;box-shadow:none;border:1px solid rgba(255,255,255,.16)}
+  button.ghost.on{background:rgba(255,122,217,.18);border-color:rgba(255,122,217,.5);color:#ffc6ee}
+  .hint{text-align:center;font-size:12.5px;color:#7c88b8;line-height:1.7}
+  .overlay{position:fixed;inset:0;background:rgba(5,7,16,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}
+  .overlay.hidden{display:none}
+  .panel{width:min(86vw,340px);background:#111731;border:1px solid rgba(120,140,255,.3);border-radius:22px;padding:26px 22px;text-align:center}
+  .panel h2{font-size:23px;margin-bottom:10px;background:linear-gradient(90deg,#4de3ff,#ff7ad9);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .panel p{font-size:13.5px;color:#9aa6d4;line-height:1.7;margin-bottom:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">霓虹扫雷</div>
+  <div class="bar">
+    <div class="chips" id="chips">
+      <button class="chip on" data-level="0">初级</button>
+      <button class="chip" data-level="1">中级</button>
+      <button class="chip" data-level="2">高级</button>
+    </div>
+    <div class="stats"><span>💣 <b id="left">10</b></span><span>⏱ <b id="time">0:00</b></span></div>
+  </div>
+  <div class="board" id="board"></div>
+  <div class="modebtns">
+    <button class="ghost" id="flagBtn">🚩 标旗模式：关</button>
+    <button class="ghost" id="restartBtn">重新开始</button>
+  </div>
+  <div class="hint">点格子翻开；长按（或开标旗模式 / 电脑右键）插小旗子<br>第一次点的一定安全，把所有安全格子翻开就赢</div>
+</div>
+
+<div class="overlay hidden" id="overlay">
+  <div class="panel">
+    <h2 id="ovTitle">💥</h2>
+    <p id="ovSub"></p>
+    <button id="ovBtn">再来一局</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var LEVELS = [
+    { rows: 9, cols: 9, mines: 10 },
+    { rows: 10, cols: 10, mines: 18 },
+    { rows: 12, cols: 12, mines: 28 }
+  ];
+  var li = 0;
+  var rows, cols, mines, total;
+  var cells = [];
+  var firstClick = true;
+  var flags = 0;
+  var opened = 0;
+  var gameOver = false;
+  var startT = 0;
+  var timerId = null;
+  var flagMode = false;
+  var longTimer = null;
+  var suppressClick = false;
+
+  var boardEl = document.getElementById('board');
+  var leftEl = document.getElementById('left');
+  var timeEl = document.getElementById('time');
+  var overlay = document.getElementById('overlay');
+  var ovTitle = document.getElementById('ovTitle');
+  var ovSub = document.getElementById('ovSub');
+  var flagBtn = document.getElementById('flagBtn');
+
+  function init() {
+    var cfg = LEVELS[li];
+    rows = cfg.rows; cols = cfg.cols; mines = cfg.mines;
+    total = rows * cols;
+    cells = [];
+    for (var r = 0; r < rows; r++) {
+      var row = [];
+      for (var c = 0; c < cols; c++) row.push({ mine: false, adj: 0, open: false, flag: false });
+      cells.push(row);
+    }
+    firstClick = true;
+    flags = 0;
+    opened = 0;
+    gameOver = false;
+    startT = 0;
+    clearInterval(timerId);
+    timeEl.textContent = '0:00';
+    leftEl.textContent = mines;
+    overlay.classList.add('hidden');
+    boardEl.style.setProperty('--cols', cols);
+    render();
+  }
+
+  function placeMines(sr, sc) {
+    var forbidden = {};
+    for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++) {
+      var rr = sr + dr, cc = sc + dc;
+      if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) forbidden[rr + ',' + cc] = true;
+    }
+    var spots = [];
+    for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) {
+      if (!forbidden[r + ',' + c]) spots.push([r, c]);
+    }
+    // 洗牌
+    for (var i = spots.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = spots[i]; spots[i] = spots[j]; spots[j] = t;
+    }
+    var n = Math.min(mines, spots.length);
+    for (var k = 0; k < n; k++) {
+      var p = spots[k];
+      cells[p[0]][p[1]].mine = true;
+    }
+    // 算周围雷数
+    for (var rr = 0; rr < rows; rr++) {
+      for (var cc = 0; cc < cols; cc++) {
+        if (cells[rr][cc].mine) continue;
+        var cnt = 0;
+        for (var a = -1; a <= 1; a++) for (var b = -1; b <= 1; b++) {
+          if (!a && !b) continue;
+          var nr = rr + a, nc = cc + b;
+          if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && cells[nr][nc].mine) cnt++;
+        }
+        cells[rr][cc].adj = cnt;
+      }
+    }
+  }
+
+  function cellClass(r, c) {
+    var cell = cells[r][c];
+    var cls = 'c';
+    if (cell.open) {
+      cls += ' open';
+      if (cell.mine) cls += ' mine';
+      else if (cell.adj > 0) cls += ' n' + cell.adj;
+    } else if (cell.flag) {
+      cls += ' flag';
+    }
+    return cls;
+  }
+
+  function render() {
+    var html = '';
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var cell = cells[r][c];
+        var txt = '';
+        if (cell.open) {
+          txt = cell.mine ? '💣' : (cell.adj > 0 ? String(cell.adj) : '');
+        } else if (cell.flag) {
+          txt = '🚩';
+        }
+        html += '<div class="' + cellClass(r, c) + '" data-r="' + r + '" data-c="' + c + '">' + txt + '</div>';
+      }
+    }
+    boardEl.innerHTML = html;
+  }
+
+  function updateCell(r, c) {
+    var el = boardEl.querySelector('[data-r="' + r + '"][data-c="' + c + '"]');
+    if (!el) return;
+    var cell = cells[r][c];
+    el.className = cellClass(r, c);
+    if (cell.open) el.textContent = cell.mine ? '💣' : (cell.adj > 0 ? String(cell.adj) : '');
+    else if (cell.flag) el.textContent = '🚩';
+    else el.textContent = '';
+  }
+
+  function startTimer() {
+    if (startT) return;
+    startT = Date.now();
+    timerId = setInterval(function () {
+      var s = Math.floor((Date.now() - startT) / 1000);
+      timeEl.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }, 500);
+  }
+
+  function lose(r, c) {
+    gameOver = true;
+    clearInterval(timerId);
+    for (var rr = 0; rr < rows; rr++) for (var cc = 0; cc < cols; cc++) {
+      if (cells[rr][cc].mine) { cells[rr][cc].open = true; }
+    }
+    render();
+    var hitEl = boardEl.querySelector('[data-r="' + r + '"][data-c="' + c + '"]');
+    if (hitEl) hitEl.classList.add('hit');
+    ovTitle.textContent = '💥 踩到雷了！';
+    var s = Math.floor((Date.now() - (startT || Date.now())) / 1000);
+    ovSub.textContent = '坚持了 ' + s + ' 秒，展开了 ' + opened + ' 格。再试一次吧！';
+    overlay.classList.remove('hidden');
+  }
+
+  function win() {
+    gameOver = true;
+    clearInterval(timerId);
+    var s = Math.floor((Date.now() - (startT || Date.now())) / 1000);
+    // 自动把所有剩下的雷插旗
+    for (var rr = 0; rr < rows; rr++) for (var cc = 0; cc < cols; cc++) {
+      if (cells[rr][cc].mine) cells[rr][cc].flag = true;
+    }
+    render();
+    ovTitle.textContent = '🎉 扫雷成功！';
+    ovSub.textContent = '用时 ' + s + ' 秒，好眼力！敢不敢试试更难的？';
+    overlay.classList.remove('hidden');
+  }
+
+  function floodOpen(r, c) {
+    var stack = [[r, c]];
+    while (stack.length) {
+      var p = stack.pop();
+      var rr = p[0], cc = p[1];
+      if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) continue;
+      var cell = cells[rr][cc];
+      if (cell.open || cell.flag || cell.mine) continue;
+      cell.open = true;
+      opened++;
+      updateCell(rr, cc);
+      if (cell.adj === 0) {
+        for (var a = -1; a <= 1; a++) for (var b = -1; b <= 1; b++) {
+          if (!a && !b) continue;
+          stack.push([rr + a, cc + b]);
+        }
+      }
+    }
+  }
+
+  function reveal(r, c) {
+    if (gameOver) return;
+    var cell = cells[r][c];
+    if (cell.flag || cell.open) return;
+    if (firstClick) {
+      firstClick = false;
+      placeMines(r, c);
+      startTimer();
+    }
+    if (cell.mine) {
+      cell.open = true;
+      lose(r, c);
+      return;
+    }
+    if (cell.adj === 0) floodOpen(r, c);
+    else {
+      cell.open = true;
+      opened++;
+      updateCell(r, c);
+    }
+    if (opened >= total - mines) {
+      win();
+    }
+  }
+
+  function toggleFlag(r, c) {
+    if (gameOver) return;
+    var cell = cells[r][c];
+    if (cell.open) return;
+    if (!cell.flag && flags >= mines) return;
+    cell.flag = !cell.flag;
+    flags += cell.flag ? 1 : -1;
+    leftEl.textContent = mines - flags;
+    updateCell(r, c);
+  }
+
+  function cellFromEvent(e) {
+    var t = e.target;
+    if (!t || !t.dataset || t.dataset.r === undefined) return null;
+    return { r: parseInt(t.dataset.r, 10), c: parseInt(t.dataset.c, 10) };
+  }
+
+  // 点击（手机点 / 电脑点）
+  boardEl.addEventListener('click', function (e) {
+    if (suppressClick) { suppressClick = false; return; }
+    var p = cellFromEvent(e);
+    if (!p) return;
+    if (flagMode) toggleFlag(p.r, p.c);
+    else reveal(p.r, p.c);
+  });
+
+  // 电脑右键插旗
+  boardEl.addEventListener('contextmenu', function (e) {
+    var p = cellFromEvent(e);
+    if (!p) return;
+    e.preventDefault();
+    toggleFlag(p.r, p.c);
+  });
+
+  // 手机长按插旗
+  var pressInfo = null;
+  boardEl.addEventListener('pointerdown', function (e) {
+    var p = cellFromEvent(e);
+    if (!p) return;
+    pressInfo = { r: p.r, c: p.c, x: e.clientX, y: e.clientY };
+    longTimer = setTimeout(function () {
+      if (!pressInfo) return;
+      suppressClick = true;
+      toggleFlag(pressInfo.r, pressInfo.c);
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) {} }
+      pressInfo = null;
+    }, 420);
+  });
+  boardEl.addEventListener('pointermove', function (e) {
+    if (!pressInfo) return;
+    if (Math.abs(e.clientX - pressInfo.x) > 8 || Math.abs(e.clientY - pressInfo.y) > 8) {
+      clearTimeout(longTimer);
+      pressInfo = null;
+    }
+  });
+  boardEl.addEventListener('pointerup', function () {
+    clearTimeout(longTimer);
+    pressInfo = null;
+  });
+  boardEl.addEventListener('pointercancel', function () {
+    clearTimeout(longTimer);
+    pressInfo = null;
+  });
+  boardEl.addEventListener('pointerleave', function () {
+    clearTimeout(longTimer);
+    pressInfo = null;
+  });
+
+  document.getElementById('chips').addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t.classList.contains('chip')) return;
+    li = parseInt(t.dataset.level, 10) || 0;
+    Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (x) {
+      x.classList.toggle('on', x === t);
+    });
+    init();
+  });
+
+  flagBtn.addEventListener('click', function () {
+    flagMode = !flagMode;
+    flagBtn.classList.toggle('on', flagMode);
+    flagBtn.textContent = '🚩 标旗模式：' + (flagMode ? '开' : '关');
+  });
+  document.getElementById('restartBtn').addEventListener('click', init);
+  document.getElementById('ovBtn').addEventListener('click', init);
+
+  init();
+})();
+</script>
+</body>
+</html>

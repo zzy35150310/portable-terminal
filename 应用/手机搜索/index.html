@@ -68,6 +68,20 @@
   .foot a{color:var(--accent);text-decoration:none}
   .empty{padding:26px 10px;text-align:center;color:var(--dim);font-size:13.5px}
   @media (max-width:360px){ .searchbar{padding:0} .searchbar button{padding:0 14px} header.page h1{font-size:17px} }
+  .import h2{font-size:14px;font-weight:600;margin-bottom:8px}
+  .import .desc{font-size:12.5px;color:var(--dim);line-height:1.7;margin-bottom:10px}
+  .import .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .filebtn{display:inline-block;padding:11px 16px;border-radius:12px;border:1px dashed rgba(79,140,255,.55);
+    background:rgba(79,140,255,.10);color:#bcd3ff;font-size:14px;cursor:pointer;flex:1 1 160px;text-align:center}
+  .filebtn:active{transform:scale(.98)}
+  .import .fname{font-size:12.5px;color:var(--dim);flex:1 1 100%;word-break:break-all}
+  .importbtn{padding:11px 18px;border:0;border-radius:12px;font-size:14px;font-weight:600;color:#fff;cursor:pointer;
+    background:linear-gradient(135deg,var(--accent2),#a15cff);box-shadow:0 6px 18px rgba(122,92,255,.32);flex:1 1 140px}
+  .importbtn:disabled{opacity:.45;cursor:default;box-shadow:none}
+  .importbtn:active{transform:scale(.97)}
+  .openlink{display:inline-block;margin-top:10px;padding:9px 14px;border-radius:999px;background:rgba(51,214,159,.14);
+    border:1px solid rgba(51,214,159,.35);color:#9fe8cf;text-decoration:none;font-size:13.5px}
+  .item .open{display:inline-block;margin-top:8px;font-size:12.5px;color:var(--ok);text-decoration:none}
 </style>
 </head>
 <body>
@@ -86,6 +100,19 @@
       <button id="go" type="button">搜索</button>
     </div>
     <div class="status" id="status"></div>
+  </div>
+
+  <div class="card import" id="importCard" style="margin-top:14px">
+    <h2>📦 快速导入网站</h2>
+    <div class="desc">从手机里选一个 <b>.zip</b> 压缩包或 <b>.html</b> 网页文件（最大 50MB），上传后自动放进「我的网站」，马上能搜到、能打开。</div>
+    <div class="row">
+      <label class="filebtn" for="file">选择文件（zip / html）</label>
+      <input id="file" type="file" accept=".zip,.html,.htm" hidden>
+      <button class="importbtn" id="importBtn" type="button" disabled>上传并导入</button>
+    </div>
+    <div class="fname" id="fname">还没有选文件</div>
+    <div class="status" id="importStatus"></div>
+    <div id="openRow" style="display:none"><a id="openLink" class="openlink" href="#" target="_blank" rel="noopener">▶ 打开这个网站</a></div>
   </div>
 
   <div class="results" id="results"></div>
@@ -213,6 +240,13 @@
         ? ('来源：本机 · ' + (r.source || '内置') + (r.author ? ' · ' + r.author : ''))
         : ('来源：节点 ' + ((r.node && r.node.code) || '?') + (r.node && r.node.name ? ' · ' + r.node.name : '') + (r.source ? ' · ' + r.source : ''));
       card.appendChild(el('div', 'src', srcText));
+      if (r.open) {
+        var a = el('a', 'open', '▶ 打开');
+        a.href = r.open;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        card.appendChild(a);
+      }
       resultsEl.appendChild(card);
     });
   }
@@ -235,6 +269,68 @@
   go.addEventListener('click', function () { doSearch(); });
   q.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+  });
+
+  // ---- 快速导入网站 ----
+  var fileInput = document.getElementById('file');
+  var fnameEl = document.getElementById('fname');
+  var importBtn = document.getElementById('importBtn');
+  var importStatus = document.getElementById('importStatus');
+  var openRow = document.getElementById('openRow');
+  var openLink = document.getElementById('openLink');
+  var chosenFile = null;
+
+  function setImportStatus(text, isErr) {
+    importStatus.textContent = text || '';
+    importStatus.className = 'status' + (isErr ? ' err' : '');
+  }
+
+  fileInput.addEventListener('change', function () {
+    chosenFile = (fileInput.files && fileInput.files.length) ? fileInput.files[0] : null;
+    openRow.style.display = 'none';
+    if (!chosenFile) {
+      fnameEl.textContent = '还没有选文件';
+      importBtn.disabled = true;
+      setImportStatus('');
+      return;
+    }
+    var mb = (chosenFile.size / 1024 / 1024).toFixed(2);
+    fnameEl.textContent = '已选：' + chosenFile.name + '（' + mb + ' MB）';
+    importBtn.disabled = false;
+    setImportStatus('');
+  });
+
+  importBtn.addEventListener('click', function () {
+    if (!chosenFile) return;
+    var fd = new FormData();
+    fd.append('file', chosenFile, chosenFile.name);
+    importBtn.disabled = true;
+    setImportStatus('正在上传并导入…', false);
+    fetch('/_search-app/api/import', { method: 'POST', body: fd })
+      .then(function (r) { return r.json().then(function (d) { return { status: r.status, data: d }; }); })
+      .then(function (res) {
+        var d = res.data || {};
+        if (!res.status || res.status >= 400 || !d.ok) {
+          setImportStatus(d.error || '导入失败，换个文件试试', true);
+          return;
+        }
+        setImportStatus('✓ 已导入「' + d.name + '」（' + (d.files || 0) + ' 个文件），现在就能在下面搜到', false);
+        if (d.url) {
+          openLink.href = d.url;
+          openLink.textContent = '▶ 打开「' + d.name + '」';
+          openRow.style.display = 'block';
+        }
+        chosenFile = null;
+        fileInput.value = '';
+        fnameEl.textContent = '还没有选文件';
+        loadInfo();
+      })
+      .catch(function () {
+        setImportStatus('导入失败：连不上本机服务，检查一下网络', true);
+      })
+      .finally(function () {
+        importBtn.disabled = !chosenFile;
+      });
   });
 
   loadInfo();

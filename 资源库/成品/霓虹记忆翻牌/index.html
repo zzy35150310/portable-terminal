@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0d1c">
+<title>霓虹记忆翻牌</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%}
+  body{background:radial-gradient(circle at 50% 16%,#1b2145 0%,#0a0d1c 55%,#05060d 100%);color:#e8eeff;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px 12px;user-select:none}
+  .wrap{width:min(94vw,440px);display:flex;flex-direction:column;gap:12px}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .title{font-size:22px;font-weight:800;letter-spacing:1px;background:linear-gradient(90deg,#4de3ff,#8f8bff,#ff7ad9);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .stats{font-size:13px;color:#9aa6d4;text-align:right;line-height:1.6}
+  .stats b{color:#ffd166}
+  .board{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px;border-radius:18px;background:#0d1228;
+    border:1px solid rgba(90,120,255,.28);box-shadow:0 0 44px rgba(77,227,255,.1),0 18px 46px rgba(0,0,0,.55)}
+  .card{aspect-ratio:1;perspective:600px;cursor:pointer}
+  .inner{position:relative;width:100%;height:100%;transform-style:preserve-3d;transition:transform .35s cubic-bezier(.2,.8,.3,1.2)}
+  .card.flipped .inner{transform:rotateY(180deg)}
+  .face{position:absolute;inset:0;backface-visibility:hidden;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    font-size:clamp(22px,7vw,34px)}
+  .back{background:linear-gradient(145deg,#1b2a5c,#141b38);border:1px solid rgba(120,150,255,.25);color:#6f8bff;font-weight:800;
+    font-size:18px;text-shadow:0 0 12px rgba(77,227,255,.5)}
+  .front{background:linear-gradient(145deg,#232f68,#1a2147);border:1px solid rgba(143,139,255,.45);transform:rotateY(180deg);
+    box-shadow:inset 0 0 18px rgba(77,227,255,.12)}
+  .card.matched .front{background:linear-gradient(145deg,#1d4a5a,#1b2f5c);border-color:rgba(92,255,192,.75);
+    box-shadow:0 0 20px rgba(92,255,192,.5)}
+  .card.matched .inner{animation:pop .3s ease}
+  @keyframes pop{50%{transform:rotateY(180deg) scale(1.07)}}
+  .card.bad .front{border-color:rgba(255,90,90,.8);box-shadow:0 0 18px rgba(255,90,90,.45)}
+  .hint{text-align:center;font-size:12.5px;color:#7c88b8;line-height:1.7}
+  .btns{display:flex;justify-content:center;gap:10px}
+  button{padding:10px 24px;border:0;border-radius:999px;font-size:14.5px;font-weight:700;color:#06101c;cursor:pointer;
+    background:linear-gradient(135deg,#4de3ff,#6f8bff);box-shadow:0 0 20px rgba(77,227,255,.38);font-family:inherit}
+  button:active{transform:scale(.96)}
+  .overlay{position:fixed;inset:0;background:rgba(5,7,16,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}
+  .overlay.hidden{display:none}
+  .panel{width:min(86vw,340px);background:#111731;border:1px solid rgba(120,140,255,.3);border-radius:22px;padding:26px 22px;text-align:center}
+  .panel h2{font-size:23px;margin-bottom:10px;background:linear-gradient(90deg,#4de3ff,#ff7ad9);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .panel p{font-size:13.5px;color:#9aa6d4;line-height:1.7;margin-bottom:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="title">霓虹记忆翻牌</div>
+    <div class="stats">步数 <b id="moves">0</b><br>最佳 <b id="best">—</b></div>
+  </div>
+  <div class="board" id="board"></div>
+  <div class="hint">每次翻开两张牌，图案一样就会亮起来<br>用最少的步数把 8 对全部配对成功</div>
+  <div class="btns"><button id="restartBtn">重新开始</button></div>
+</div>
+
+<div class="overlay hidden" id="overlay">
+  <div class="panel">
+    <h2>🎉 全部配对成功！</h2>
+    <p id="ovSub"></p>
+    <button id="ovBtn">再来一局</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var EMOJIS = ['🚀', '👾', '🎮', '🌟', '⚡', '🍉', '🔮', '🎲'];
+  var boardEl = document.getElementById('board');
+  var movesEl = document.getElementById('moves');
+  var bestEl = document.getElementById('best');
+  var overlay = document.getElementById('overlay');
+  var ovSub = document.getElementById('ovSub');
+
+  var deck = [];
+  var flipped = [];
+  var lock = false;
+  var moves = 0;
+  var matched = 0;
+  var startT = 0;
+  var timerId = null;
+  var best = 0;
+  try { best = parseInt(localStorage.getItem('neonmemory_best') || '0', 10) || 0; } catch (e) { best = 0; }
+
+  function bestText() {
+    bestEl.textContent = best > 0 ? best + ' 步' : '—';
+  }
+
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  function init() {
+    clearInterval(timerId);
+    var arr = [];
+    for (var i = 0; i < EMOJIS.length; i++) { arr.push(EMOJIS[i]); arr.push(EMOJIS[i]); }
+    shuffle(arr);
+    deck = [];
+    flipped = [];
+    lock = false;
+    moves = 0;
+    matched = 0;
+    startT = 0;
+    movesEl.textContent = '0';
+    bestText();
+    overlay.classList.add('hidden');
+    var html = '';
+    for (var k = 0; k < arr.length; k++) {
+      html += '<div class="card" data-i="' + k + '" data-e="' + arr[k] + '">' +
+        '<div class="inner"><div class="face back">?</div><div class="face front">' + arr[k] + '</div></div></div>';
+    }
+    boardEl.innerHTML = html;
+  }
+
+  function startTimer() {
+    if (startT) return;
+    startT = Date.now();
+    timerId = setInterval(function () {
+      if (!startT) return;
+      var s = Math.floor((Date.now() - startT) / 1000);
+      // 只在结算里用，不占界面
+    }, 500);
+  }
+
+  function onCard(el) {
+    if (lock) return;
+    if (el.classList.contains('flipped') || el.classList.contains('matched')) return;
+    if (!startT) startTimer();
+    el.classList.add('flipped');
+    flipped.push(el);
+    if (flipped.length === 2) {
+      moves++;
+      movesEl.textContent = moves;
+      var a = flipped[0], b = flipped[1];
+      if (a.dataset.e === b.dataset.e) {
+        a.classList.add('matched');
+        b.classList.add('matched');
+        flipped = [];
+        matched++;
+        if (matched === EMOJIS.length) {
+          clearInterval(timerId);
+          var sec = startT ? Math.floor((Date.now() - startT) / 1000) : 0;
+          var isBest = false;
+          if (!best || moves < best) {
+            best = moves;
+            isBest = true;
+            try { localStorage.setItem('neonmemory_best', String(best)); } catch (e) {}
+            bestText();
+          }
+          ovSub.textContent = '用了 ' + moves + ' 步、' + sec + ' 秒' + (isBest ? '，刷新了你的最佳成绩！' : '。');
+          setTimeout(function () { overlay.classList.remove('hidden'); }, 500);
+        }
+      } else {
+        lock = true;
+        a.classList.add('bad');
+        b.classList.add('bad');
+        setTimeout(function () {
+          a.classList.remove('flipped', 'bad');
+          b.classList.remove('flipped', 'bad');
+          flipped = [];
+          lock = false;
+        }, 750);
+      }
+    }
+  }
+
+  boardEl.addEventListener('click', function (e) {
+    var el = e.target.closest ? e.target.closest('.card') : null;
+    if (el) onCard(el);
+  });
+
+  document.getElementById('restartBtn').addEventListener('click', init);
+  document.getElementById('ovBtn').addEventListener('click', init);
+
+  init();
+})();
+</script>
+</body>
+</html>
