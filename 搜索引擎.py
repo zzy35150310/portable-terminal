@@ -122,8 +122,8 @@ def find_by_id(entries, eid):
 # ----------------------------------------------------------------------------
 # 搜索
 # ----------------------------------------------------------------------------
-def search(entries, query):
-    """空格分词（#标签 可只匹配标签），按相关度 + 收录时间排序"""
+def search_scored(entries, query):
+    """空格分词（#标签 可只匹配标签），返回 [(相关度分, 条目)]，按相关度 + 收录时间排序"""
     q = (query or "").strip().lower()
     if not q:
         return []
@@ -160,7 +160,12 @@ def search(entries, query):
         if ok and score > 0:
             scored.append((score, e["added"], e))
     scored.sort(key=lambda x: (-x[0], -x[1]))
-    return [e for _, _, e in scored]
+    return [(score, e) for score, _, e in scored]
+
+
+def search(entries, query):
+    """空格分词（#标签 可只匹配标签），按相关度 + 收录时间排序"""
+    return [e for _, e in search_scored(entries, query)]
 
 
 # ----------------------------------------------------------------------------

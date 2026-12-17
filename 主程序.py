@@ -29,6 +29,7 @@ sys.path.insert(0, BASE)
 import 时钟          # noqa: E402
 import 私密          # noqa: E402
 import 搜索引擎      # noqa: E402
+import 节点          # noqa: E402
 import 服务器 as APP  # noqa: E402
 
 CFG = APP.CONFIG
@@ -624,16 +625,66 @@ def flow_chatroom():
 
 
 # ----------------------------------------------------------------------------
-# 3. 搜索引擎
+# 3. 搜索引擎（本机 + 多节点）
 # ----------------------------------------------------------------------------
 def render_entry(e, i, t):
+    node = e.get("_node")
+    src = ("节点 %s · %s" % (node.get("code") or "?", e["source"])) if node else e["source"]
     print("  %s%s  %s  %s" % (
         color(str(i).rjust(2) + ")", "y"), e["emoji"], color(e["name"], "b"),
-        color("[" + e["source"] + "]", "d")))
+        color("[" + src + "]", "d")))
     print("     " + e["desc"])
     tags = " ".join("#" + x for x in e["tags"][:6])
     when = 时钟.fmt_short(t, e["added"])
     print("     " + color(tags, "c") + color("  收录 %s（%s · %s）" % (when, 时钟.cn_name(t), 搜索引擎.ago_text(e["added"])), "d"))
+
+
+def run_multi_search(entries, query, only_node=None, timeout=None):
+    """本机索引 + 已添加节点一起搜（远程并发，连不上自动跳过），按相关度汇总排序。
+    返回 (结果列表, 节点状态列表, 本机命中数)"""
+    timeout = timeout or 节点.DEFAULT_TIMEOUT
+    nodes = 节点.list_nodes()
+    if only_node:
+        nodes = [n for n in nodes if n["code"] == only_node]
+        local_scored = []
+    else:
+        local_scored = 搜索引擎.search_scored(entries, query)
+    if nodes:
+        remote, statuses = 节点.query_nodes(nodes, query, timeout=timeout)
+    else:
+        remote, statuses = [], []
+    merged = []
+    for score, e in local_scored:
+        c = dict(e)
+        c["_score"] = float(score)
+        c["_local"] = True
+        merged.append(c)
+    merged.extend(remote)
+    merged.sort(key=lambda x: (-float(x.get("_score") or 0), -float(x.get("added") or 0), str(x.get("name") or "")))
+    return merged, statuses, len(local_scored)
+
+
+def _show_search_results(query, results, statuses, local_count, t):
+    clear()
+    header("系统搜索引擎 · 结果")
+    summary = "本机 %d 个" % local_count
+    for st in statuses:
+        if st.get("ok"):
+            summary += " · 节点 %s %d 个" % (st.get("code") or "?", st.get("count", 0))
+        else:
+            summary += " · 节点 %s 跳过（%s）" % (st.get("code") or "?", st.get("error") or "连不上")
+    print("  关键词：" + color(query, "b") + color("    %s    共 %d 个结果    时间：%s" % (
+        summary, len(results), 时钟.label(t)), "d"))
+    print()
+    if not results:
+        print(color("  没找到相关软件。试试搜：", "y") + "时钟 / 待办 / 聊天 / 记账 / 便签 / 私密 / 文件")
+        print(color("  或者输入 /import 路径 导入自己的前端/后端文件夹；/nodes 添加搜索节点", "d"))
+        print()
+        return
+    for i, e in enumerate(results[:12], 1):
+        render_entry(e, i, t)
+        print()
+    print(color("  输入编号（1~%d）查看详情    直接回车继续搜索" % min(len(results), 12), "d"))
 
 
 def flow_search():
@@ -643,9 +694,16 @@ def flow_search():
         header("系统搜索引擎")
         t = tz()
         entries_now = 搜索引擎.scan()
-        print("  🔎 搜索这个系统里的软件：内置应用 · 我的网站 · 自带成品库（本机离线，不联网）")
-        print(color("  共 %d 个软件   收录时间按所选时区显示：%s" % (len(entries_now), 时钟.label(t)), "d"))
-        print(color("  命令：/tz 换时区 · /import 路径 导入前后端 · /scan 重新索引 · /q 返回 · 结果中输编号看详情/启动", "d"))
+        try:
+            code = 节点.ensure_code()
+        except Exception:
+            code = "?"
+        nodes_now = 节点.list_nodes()
+        print("  🔎 搜索这个系统里的软件：内置应用 · 我的网站 · 自带成品库（本机 + 已添加的搜索节点汇总）")
+        print(color("  本机 %d 个软件 · 本机节点编码 %s · 已添加节点 %d 个 · 收录时间按时区显示：%s" % (
+            len(entries_now), code, len(nodes_now), 时钟.label(t)), "d"))
+        print(color("  /tz 换时区 · /import 路径 · /scan 重新索引 · /share 把本机开成搜索节点 · /nodes 管理节点 · /q 返回", "d"))
+        print(color("  /node add 编码@网址 · /node del 编码 · /node test    搜法：关键词=汇总全部；@编码 关键词=只搜那个节点", "d"))
         print()
         try:
             q = ask(color("  搜索 > ", "c")).strip()
@@ -663,6 +721,15 @@ def flow_search():
             print(color("  ✓ 已重新扫描，共 %d 个软件" % len(搜索引擎.scan()), "g"))
             pause()
             continue
+        if low.startswith("/share"):
+            flow_share(q)
+            continue
+        if low in ("/nodes", "/node"):
+            show_nodes()
+            continue
+        if low.startswith("/node "):
+            handle_node_cmd(q)
+            continue
         if low.startswith("/import") or low.startswith("/导入"):
             parts = q.split(" ", 1)
             path = parts[1].strip() if len(parts) > 1 else ask("  要导入的文件夹路径（可拖进来）> ").strip()
@@ -675,23 +742,27 @@ def flow_search():
                 open_detail(last_results[idx - 1])
                 continue
 
-        entries = 搜索引擎.scan()
-        results = 搜索引擎.search(entries, q)
+        query = q
+        only_node = None
+        m = re.match(r"^@([A-Za-z0-9]{4,12})\s*(.*)$", q)
+        if m:
+            only_node = m.group(1).upper()
+            query = m.group(2).strip()
+            if not query:
+                print(color("  @%s 后面要跟关键词，例如：@%s 时钟" % (only_node, only_node), "y"))
+                time.sleep(1.2)
+                continue
+            if not any(n["code"] == only_node for n in 节点.list_nodes()):
+                print(color("  节点清单里没有 %s，先用 /node add 编码@网址 添加（/nodes 查看清单）" % only_node, "y"))
+                pause()
+                continue
+
+        results, statuses, local_count = run_multi_search(搜索引擎.scan(), query, only_node)
         last_results = results
-        clear()
-        header("系统搜索引擎 · 结果")
-        print("  关键词：" + color(q, "b") + color("    在 %d 个软件里找到 %d 个结果   时间：%s" % (len(entries), len(results), 时钟.label(t)), "d"))
-        print()
+        _show_search_results(query, results, statuses, local_count, t)
         if not results:
-            print(color("  没找到相关软件。试试搜：", "y") + "时钟 / 待办 / 聊天 / 记账 / 便签 / 私密 / 文件")
-            print(color("  或者输入 /import 路径 导入自己的前端/后端文件夹", "d"))
-            print()
             pause()
             continue
-        for i, e in enumerate(results[:12], 1):
-            render_entry(e, i, t)
-            print()
-        print(color("  输入编号（1~%d）查看详情 / 启动 / 导入    直接回车继续搜索" % min(len(results), 12), "d"))
         try:
             c = ask("  编号或新关键词 > ").strip()
         except KeyboardInterrupt:
@@ -700,30 +771,189 @@ def flow_search():
             continue
         if c.isdigit() and 1 <= int(c) <= min(len(results), 12):
             open_detail(results[int(c) - 1])
+            continue
+        results2, statuses2, local_count2 = run_multi_search(搜索引擎.scan(), c, only_node)
+        last_results = results2
+        _show_search_results(c, results2, statuses2, local_count2, t)
+        if not results2:
+            pause()
+            continue
+        try:
+            c2 = ask(color("  输入编号看详情（回车返回搜索）> ", "c")).strip()
+        except KeyboardInterrupt:
+            return
+        if c2.isdigit() and 1 <= int(c2) <= min(len(results2), 12):
+            open_detail(results2[int(c2) - 1])
+
+
+def _show_node_tests(nodes):
+    print(color("  ⏳ 正在测试 %d 个节点（每个最多 %.1f 秒，连不上自动跳过）…" % (len(nodes), 节点.DEFAULT_TIMEOUT), "d"))
+    sts = 节点.test_nodes(nodes, timeout=节点.DEFAULT_TIMEOUT)
+    for st in sts:
+        if st.get("ok"):
+            print(color("  ✓ 节点 %s（%s）在线 · 索引 %d 个 · %dms" % (
+                st.get("code") or "?", st.get("name") or "?", st.get("count", 0), st.get("ms", 0)), "g"))
         else:
-            # 继续用新关键词搜：直接回到循环开头意味着要重新输入；这里用 last_query 技巧简化：
-            results2 = 搜索引擎.search(entries, c)
-            last_results = results2
-            clear()
-            header("系统搜索引擎 · 结果")
-            print("  关键词：" + color(c, "b") + color("    找到 %d 个结果   时间：%s" % (len(results2), 时钟.label(t)), "d"))
-            print()
-            if not results2:
-                print(color("  没找到相关软件。", "y"))
-                pause()
-                continue
-            for i, e in enumerate(results2[:12], 1):
-                render_entry(e, i, t)
-                print()
+            print(color("  ✗ 节点 %s（%s）跳过：%s" % (
+                st.get("code") or "?", st.get("name") or "?", st.get("error") or "连不上"), "y"))
+
+
+def flow_share(cmd=""):
+    """把本机开成搜索节点：确保本地服务 + 内网穿透已开，打印分享串（编码@网址）"""
+    parts = cmd.split(None, 1)
+    if len(parts) > 1 and parts[1].strip().lower() in ("off", "stop", "关", "关闭"):
+        print(color("  公网隧道在退出程序时自动关闭；/_search 接口只读，只在本机或隧道打开时可访问。", "d"))
+        pause()
+        return
+    clear()
+    header("搜索节点 · 共享本机索引")
+    code = 节点.ensure_code()
+    entries = 搜索引擎.scan()
+    print("  本机节点编码：" + color(code, "b"))
+    print(color("  本机索引：%d 个软件（内置应用 / 我的网站 / 自带成品库）" % len(entries), "d"))
+    print(color("  ⏳ 正在打开内网穿透（已有隧道直接复用；没有就新申请，一般 5~30 秒）…", "d"))
+    url = ensure_tunnel()
+    if not url:
+        print(color("  ❌ 免费通道都没连上，稍后再试（本机接口仍可用：%s/_search）" % SRV.local_url(), "r"))
+        pause()
+        return
+    share = "%s@%s" % (code, url)
+    ok, note = 节点.check_self(url, timeout=6.0)
+    copied = copy_clip(share)
+    name = CFG.get("nickname") or "主人"
+    lines = [
+        "📡 本机已成为搜索节点：" + str(name),
+        "节点编码：" + code + "    节点网址：" + url,
+        "分享串：" + color(share, "b"),
+        ("（已复制到剪贴板，发到另一台电脑）" if copied else "（把这条分享串发到另一台电脑）"),
+        "",
+        "另一台电脑：主菜单 3 搜索引擎 → 输入",
+        "  /node add " + share,
+        "之后直接搜关键词就会汇总这台电脑的索引；输入  @" + code + " 关键词 只搜这台。",
+    ]
+    if url.startswith("http://127.0.0.1"):
+        lines.append("⚠ 当前是仅本机模式（LOCAL_ONLY=1），其它电脑连不到这个网址")
+    if ok:
+        lines.append("✓ 自检通过：" + note)
+    else:
+        lines.append("⚠ 自检没通过：" + note + "（穿透刚建立时可能要多等几秒再试）")
+    print()
+    box(lines, "g")
+    print()
+    pause()
+
+
+def show_nodes():
+    while True:
+        clear()
+        header("搜索节点")
+        code = 节点.ensure_code()
+        nodes = 节点.list_nodes()
+        print("  本机节点编码：" + color(code, "b") + color("    想让别的电脑搜这台？回搜索页输 /share", "d"))
+        print()
+        if not nodes:
+            print(color("  还没有添加其它节点。", "d"))
+            print(color("  在另一台电脑的搜索引擎里输 /share，把它给的「编码@网址」拿到这里添加。", "d"))
+        for i, n in enumerate(nodes, 1):
+            print("  %2d) %s  %s  %s" % (i, color(n["code"], "b"), n["name"] or "", color(n["url"], "d")))
+        print()
+        print("  a) 添加节点（粘贴 编码@网址 或网址）")
+        print("  d) 删除节点    t) 测试所有节点    0) 返回")
+        print()
+        try:
+            c = ask("  选择 > ").strip().lower()
+        except KeyboardInterrupt:
+            return
+        if c in ("0", "", "q", "返回"):
+            return
+        if c in ("a", "add", "添加"):
             try:
-                c2 = ask(color("  输入编号看详情（回车返回搜索）> ", "c")).strip()
+                s = ask("  粘贴「编码@网址」或节点网址 > ").strip()
+            except KeyboardInterrupt:
+                continue
+            if not s:
+                continue
+            print(color("  ⏳ 正在确认节点…", "d"))
+            ok, node, msg = 节点.add_node(s)
+            print(color(("  ✓ " if ok else "  ❌ ") + msg, "g" if ok else "r"))
+            pause()
+        elif c in ("d", "del", "delete", "删除"):
+            if not nodes:
+                continue
+            try:
+                k = ask("  要删除的编号或编码 > ").strip()
+            except KeyboardInterrupt:
+                continue
+            ok, msg = 节点.remove_node(k)
+            print(color(("  ✓ " if ok else "  ❌ ") + msg, "g" if ok else "r"))
+            pause()
+        elif c in ("t", "test", "测试"):
+            if not nodes:
+                continue
+            _show_node_tests(nodes)
+            pause()
+
+
+def handle_node_cmd(q):
+    parts = q.split(None, 2)
+    sub = parts[1].lower() if len(parts) > 1 else ""
+    arg = parts[2].strip() if len(parts) > 2 else ""
+    if sub in ("add", "添加", "加", "a"):
+        if not arg:
+            try:
+                arg = ask("  粘贴「编码@网址」或节点网址 > ").strip()
             except KeyboardInterrupt:
                 return
-            if c2.isdigit() and 1 <= int(c2) <= min(len(results2), 12):
-                open_detail(results2[int(c2) - 1])
+        if not arg:
+            return
+        print(color("  ⏳ 正在确认节点…", "d"))
+        ok, node, msg = 节点.add_node(arg)
+        print(color(("  ✓ " if ok else "  ❌ ") + msg, "g" if ok else "r"))
+    elif sub in ("del", "remove", "删除", "删", "d"):
+        ok, msg = 节点.remove_node(arg)
+        print(color(("  ✓ " if ok else "  ❌ ") + msg, "g" if ok else "r"))
+    elif sub in ("test", "测试", "t"):
+        nodes = 节点.list_nodes()
+        if not nodes:
+            print(color("  还没有添加节点", "d"))
+        else:
+            _show_node_tests(nodes)
+    elif sub in ("list", "列表", "ls", ""):
+        nodes = 节点.list_nodes()
+        if not nodes:
+            print(color("  还没有添加节点。本机编码：%s（/share 开共享）" % 节点.ensure_code(), "d"))
+        for i, n in enumerate(nodes, 1):
+            print("  %2d) %s  %s  %s" % (i, color(n["code"], "b"), n["name"] or "", color(n["url"], "d")))
+    else:
+        print(color("  用法：/node add 编码@网址 · /node del 编码 · /node test · /nodes 打开节点管理", "d"))
+    pause()
 
 
 def open_detail(e):
+    node = e.get("_node")
+    if node:
+        clear()
+        header("软件详情 · 来自节点")
+        t = tz()
+        lines = [
+            e["emoji"] + "  " + e["name"] + "    v" + e["version"],
+            "来源：节点 %s（%s）· %s" % (node.get("code") or "?", node.get("name") or "?", e["source"]),
+            "收录时间：" + 时钟.fmt_short(t, e["added"]) + "（" + 时钟.cn_name(t) + " · " + 搜索引擎.ago_text(e["added"]) + "）",
+        ]
+        box(lines, "c")
+        print()
+        print("  " + e["desc"])
+        print("  " + color(" ".join("#" + x for x in e["tags"]), "c"))
+        if e.get("has_backend"):
+            print(color("  类型：前后端项目（在节点 %s 上）" % (node.get("code") or "?"), "d"))
+        print()
+        print(color("  这是节点 %s 上的软件，在本机直接启动/发布会找不到文件；本机发布请搜本机索引里的同名软件。" % (node.get("code") or "?"), "d"))
+        print("  0) 返回")
+        try:
+            ask("  选择 > ")
+        except KeyboardInterrupt:
+            pass
+        return
     while True:
         clear()
         header("软件详情")
@@ -906,7 +1136,7 @@ def menu_loop():
     items = [
         "1  私密双向聊天    两方选时区 · 时间校验码互验 · 一对一聊天/传文件",
         "2  密码聊天室      多人公网聊天室（密码 %s）" % APP.chat_password(),
-        "3  搜索引擎        找本机软件 / 自带成品库 / 导入前后端",
+        "3  搜索引擎        找本机软件 + 多节点远程搜 / 开共享节点",
         "4  发布网站        把「我的网站」里的项目发到公网",
         "5  导入网站        导入前端/后端文件夹",
         "6  时区与设置      切时区 / 改昵称 / 改密码",
@@ -955,6 +1185,10 @@ def main():
         print("  ╰──────────────────────────────────────────────────────╯")
         print()
         choose_timezone()
+    try:
+        节点.ensure_code()   # 首次启动自动分配本机节点编码，存进 配置.json
+    except Exception:
+        pass
     try:
         menu_loop()
     except (KeyboardInterrupt, EOFError):

@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import 时钟
 import 私密
+import 搜索引擎
+import 节点
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE, "聊天数据")
@@ -623,12 +625,16 @@ class Handler(BaseHTTPRequestHandler):
             if name == "me":
                 return self.api_me()
             return self._json(404, {"ok": False, "error": "接口不存在"})
+        if path in ("/_search", "/_search/"):
+            return self.search_api()
         if self._proxy("GET"):
             return
         return self.serve_static(path)
 
     def do_HEAD(self):
         path = urllib.parse.urlparse(self.path).path
+        if path in ("/_search", "/_search/"):
+            return self.search_api()
         if not path.startswith("/_pv/") and not path.startswith("/_chat/") and self._proxy("HEAD"):
             return
         return self.serve_static(path)
@@ -663,6 +669,57 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._proxy("DELETE"):
             self._json(404, {"ok": False})
+
+    # ---------- 多节点联网搜索接口 ----------
+    def search_api(self):
+        """GET /_search            节点信息（探活）
+           GET /_search?q=关键词    搜索本机索引（内置应用 / 我的网站 / 自带成品库）
+           只读，只返回软件条目信息，不暴露本机目录路径。
+        """
+        qs = self._qs()
+        q = (qs.get("q") or [""])[0]
+        q = re.sub(r"[\x00-\x1f\x7f]", " ", q)[:100].strip()
+        try:
+            code = 节点.ensure_code()
+        except Exception:
+            code = ""
+        info = {
+            "ok": True,
+            "service": 节点.SERVICE,
+            "version": 节点.VERSION,
+            "code": code,
+            "name": str(CONFIG.get("nickname") or "主人"),
+            "time": time.time(),
+        }
+        if not q:
+            try:
+                info["count"] = len(搜索引擎.scan())
+            except Exception:
+                info["count"] = 0
+            return self._json(200, info)
+        try:
+            entries = 搜索引擎.scan()
+            scored = 搜索引擎.search_scored(entries, q)[:30]
+        except Exception as e:
+            return self._json(500, {"ok": False, "service": 节点.SERVICE, "error": "搜索失败：%s" % e})
+        out = []
+        for score, e in scored:
+            out.append({
+                "id": str(e.get("id") or ""),
+                "name": str(e.get("name") or ""),
+                "emoji": str(e.get("emoji") or "📦"),
+                "desc": str(e.get("desc") or ""),
+                "tags": [str(t) for t in (e.get("tags") or [])],
+                "kind": str(e.get("kind") or ""),
+                "source": str(e.get("source") or ""),
+                "version": str(e.get("version") or "1.0"),
+                "author": str(e.get("author") or ""),
+                "added": float(e.get("added") or 0),
+                "has_backend": bool(e.get("has_backend")),
+                "score": float(score),
+            })
+        info.update({"query": q, "total": len(entries), "count": len(out), "results": out})
+        return self._json(200, info)
 
     # ---------- 多人聊天接口（原功能） ----------
     def api_login(self):
@@ -1221,6 +1278,10 @@ class Tunnel(object):
 # ----------------------------------------------------------------------------
 def main():
     site = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else CHAT_SITE
+    try:
+        节点.ensure_code()
+    except Exception:
+        pass
     srv = LocalServer()
     port = srv.start()
     ok, note = set_site(site, say=lambda s: print("  · " + s))
