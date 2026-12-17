@@ -149,19 +149,30 @@ def _read_key_posix():
     old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        ch = sys.stdin.read(1)
+        raw = os.read(fd, 1)
+        if not raw:
+            raise EOFError
+        ch = raw.decode("utf-8", "ignore")
         if ch == "\x03":
             raise KeyboardInterrupt
         if ch == "\x04":
             raise EOFError
         if ch == "\x1b":
-            r, _, _ = select.select([sys.stdin], [], [], 0.05)
-            if r:
-                ch2 = sys.stdin.read(1)
-                if ch2 == "[":
-                    ch3 = sys.stdin.read(1)
-                    return {"A": "up", "B": "down", "C": "right", "D": "left"}.get(ch3, "other")
-                return "other"
+            # 方向键是 3 字节的转义序列（ESC [ A / ESC O A），必须按字节读，
+            # 不能走 sys.stdin 的缓冲，否则缓冲区里剩下的 [A 会被 select 漏掉、
+            # 误当成单独的 Esc → 菜单直接退出。
+            seq = b""
+            end = time.time() + 0.2
+            while time.time() < end and len(seq) < 2:
+                r, _, _ = select.select([fd], [], [], max(0.01, end - time.time()))
+                if not r:
+                    break
+                seq += os.read(fd, 1)
+                if seq[:1] in (b"[", b"O") and len(seq) >= 2:
+                    break
+            if seq[:1] in (b"[", b"O") and len(seq) >= 2:
+                ch3 = seq[1:2].decode("utf-8", "ignore")
+                return {"A": "up", "B": "down", "C": "right", "D": "left"}.get(ch3, "other")
             return "esc"
         if ch in ("\r", "\n"):
             return "enter"
