@@ -7,6 +7,7 @@
 """
 
 import os
+import sys
 import re
 import json
 import time
@@ -15,7 +16,7 @@ import shlex
 
 import 时钟
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.join(BASE, "应用")
 MY_DIR = os.path.join(BASE, "我的网站")
 LIB_DIR = os.path.join(BASE, "资源库", "成品")

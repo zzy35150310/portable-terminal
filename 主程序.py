@@ -33,7 +33,7 @@ try:
 except ImportError:
     msvcrt = None
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
 import 时钟          # noqa: E402

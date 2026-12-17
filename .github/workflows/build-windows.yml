@@ -1,0 +1,22 @@
+name: build-windows
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyinstaller
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --name portable-terminal
+          --add-data "应用;应用" --add-data "资源库;资源库" --add-data "我的网站;我的网站" --add-data "预览图;预览图"
+          --add-data "README.md;." --add-data "使用说明.txt;."
+          主程序.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-terminal-exe
+          path: dist/portable-terminal.exe

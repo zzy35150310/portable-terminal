@@ -34,7 +34,22 @@ import 私密
 import 搜索引擎
 import 节点
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后：以 exe 所在目录作可写根目录，首次运行把内置数据拷过去
+    BASE = os.path.dirname(sys.executable)
+    _mei = getattr(sys, "_MEIPASS", "")
+    if _mei and not os.path.isdir(os.path.join(BASE, "应用")):
+        import shutil as _sh
+        for _n in ("应用", "资源库", "我的网站", "预览图"):
+            _s = os.path.join(_mei, _n)
+            if os.path.isdir(_s):
+                _sh.copytree(_s, os.path.join(BASE, _n))
+        for _n in ("README.md", "使用说明.txt"):
+            _s = os.path.join(_mei, _n)
+            if os.path.isfile(_s):
+                _sh.copy2(_s, os.path.join(BASE, _n))
+else:
+    BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE, "聊天数据")
 FILE_DIR = os.path.join(DATA_DIR, "文件")
 PV_FILE_DIR = os.path.join(DATA_DIR, "私密文件")

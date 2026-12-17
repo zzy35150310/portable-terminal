@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">便携终端</string>
+    <string name="header_sub">手机搜索页</string>
+    <string name="hint_address">粘贴电脑上显示的网址</string>
+    <string name="hint_help">在电脑终端主菜单 7 手机搜索页 里拿到地址填进来</string>
+    <string name="hint_help2">填完整网址即可；只填域名或 IP:端口 时，会自动打开 /_search-app</string>
+    <string name="action_open">打开</string>
+    <string name="welcome_emoji">🔎</string>
+    <string name="welcome_title">把电脑上的地址填到上面</string>
+    <string name="welcome_steps">1. 在电脑打开「便携终端系统」\n2. 选主菜单第 7 项「手机搜索页」\n3. 复制屏幕上显示的网址\n4. 粘贴到最上面的输入框，点「打开」</string>
+    <string name="welcome_note">电脑上的「手机搜索页」要一直开着，手机才能连上。</string>
+    <string name="empty_address">先把电脑上的网址填进上面的输入框</string>
+    <string name="bad_address">地址不对，请填电脑上显示的完整网址（http:// 或 https:// 开头）</string>
+    <string name="loading">正在打开…</string>
+    <string name="load_error">打不开这个地址：检查电脑端「手机搜索页」还开着没有、地址有没有抄错，然后再点一次「打开」。</string>
+</resources>
