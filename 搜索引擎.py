@@ -86,7 +86,7 @@ def _site_entry(d, kind, source):
         "tags": tags,
         "dir": d, "kind": kind, "action": "site", "source": source,
         "version": str(info.get("version") or "1.0"),
-        "author": str(info.get("author") or ("我" if kind == "mine" else "社区成品库")),
+        "author": str(info.get("author") or ("我" if kind == "mine" else "自带成品库")),
         "added": float(imp.get("added") or info.get("added") or _mtime(os.path.join(d, "index.html"))),
         "has_backend": has_backend,
     }
@@ -101,7 +101,7 @@ def scan():
             if n.startswith(".") or not os.path.isdir(d):
                 continue
             if os.path.isfile(os.path.join(d, "index.html")):
-                entries.append(_site_entry(d, "library", "成品库"))
+                entries.append(_site_entry(d, "library", "自带成品库"))
     if os.path.isdir(MY_DIR):
         for n in sorted(os.listdir(MY_DIR)):
             d = os.path.join(MY_DIR, n)

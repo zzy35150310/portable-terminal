@@ -82,6 +82,134 @@ def ask(prompt):
     return input(prompt)
 
 
+def _read_key():
+    """读一个按键，方向键返回 up/down/left/right，回车 enter，Esc esc。"""
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch == "\x03":
+            raise KeyboardInterrupt
+        if ch == "\x04":
+            raise EOFError
+        if ch == "\x1b":
+            r, _, _ = select.select([sys.stdin], [], [], 0.05)
+            if r:
+                ch2 = sys.stdin.read(1)
+                if ch2 == "[":
+                    ch3 = sys.stdin.read(1)
+                    return {"A": "up", "B": "down", "C": "right", "D": "left"}.get(ch3, "other")
+                return "other"
+            return "esc"
+        if ch in ("\r", "\n"):
+            return "enter"
+        return ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def pick(items, title="", footer="↑↓ 选择 · 回车确认 · Esc 返回"):
+    """方向键菜单。返回选中下标；Esc 返回 None。选中项也支持直接按数字键。"""
+    idx = 0
+    while True:
+        clear()
+        header(title)
+        print()
+        for i, it in enumerate(items):
+            mark = color("❯ ", "c") if i == idx else "  "
+            text = color(it, "b") if i == idx else it
+            print("  " + mark + text)
+        print()
+        print(color("  " + footer, "d"))
+        sys.stdout.flush()
+        try:
+            k = _read_key()
+        except (KeyboardInterrupt, EOFError):
+            return None
+        if k == "up":
+            idx = (idx - 1) % len(items)
+        elif k == "down":
+            idx = (idx + 1) % len(items)
+        elif k == "enter":
+            return idx
+        elif k in ("esc", "q"):
+            return None
+        elif isinstance(k, str) and k.isdigit():
+            n = int(k)
+            if 1 <= n <= len(items):
+                return n - 1
+
+
+def choose_folder(start=None, title="导入网站"):
+    """方向键选文件夹：↑↓ 移动，→/回车 进入，← 回上一级，Enter 选中，Esc 取消。"""
+    cur = os.path.abspath(os.path.expanduser(start or "~/Desktop"))
+    if not os.path.isdir(cur):
+        cur = os.path.expanduser("~")
+    idx = 0
+    while True:
+        try:
+            names = sorted(n for n in os.listdir(cur)
+                           if not n.startswith(".") and os.path.isdir(os.path.join(cur, n)))
+        except OSError:
+            names = []
+        opts = [("pick", cur, "✅ 选这个文件夹（" + (os.path.basename(cur) or cur) + "）")]
+        parent = os.path.dirname(cur)
+        if parent and parent != cur:
+            opts.append(("up", parent, "⬆ 上一级"))
+        for n in names:
+            opts.append(("dir", os.path.join(cur, n), "📁 " + n))
+        idx = min(idx, len(opts) - 1)
+
+        clear()
+        header(title)
+        print(color("  当前：" + cur, "b"))
+        print(color("  ↑↓ 选择 · 回车/→ 进入或选中 · ← 上一级 · Esc 返回", "d"))
+        print()
+        for i, (kind, p, label) in enumerate(opts):
+            mark = color("❯ ", "c") if i == idx else "  "
+            text = color(label, "b") if i == idx else label
+            print("  " + mark + text)
+        print()
+        print(color("  按 p 可手动输入路径（可把文件夹拖进来）", "d"))
+        sys.stdout.flush()
+        try:
+            k = _read_key()
+        except (KeyboardInterrupt, EOFError):
+            return None
+        if k == "up":
+            idx = (idx - 1) % len(opts)
+        elif k == "down":
+            idx = (idx + 1) % len(opts)
+        elif k in ("right", "enter"):
+            kind, p, _ = opts[idx]
+            if kind == "pick":
+                return p
+            cur = p
+            idx = 0
+        elif k == "left":
+            parent = os.path.dirname(cur)
+            if parent and parent != cur:
+                cur = parent
+                idx = 0
+        elif k in ("esc", "q"):
+            return None
+        elif k == "p":
+            try:
+                v = ask("  输入或拖入文件夹路径（回车取消）> ").strip().strip('"').strip("'")
+            except (KeyboardInterrupt, EOFError):
+                v = ""
+            if not v:
+                continue
+            v = os.path.abspath(os.path.expanduser(v.replace("\\ ", " ")))
+            if os.path.isdir(v):
+                cur = v
+                idx = 0
+            else:
+                print(color("  ❌ 不是文件夹：" + v, "r"))
+                time.sleep(1.2)
+
+
 def pause(msg="  按回车返回…"):
     try:
         input(color(msg, "d"))
@@ -515,7 +643,7 @@ def flow_search():
         header("系统搜索引擎")
         t = tz()
         entries_now = 搜索引擎.scan()
-        print("  🔎 搜索这个系统里的软件：内置应用 · 我的网站 · 成品库（别人搭好的东西）")
+        print("  🔎 搜索这个系统里的软件：内置应用 · 我的网站 · 自带成品库（本机离线，不联网）")
         print(color("  共 %d 个软件   收录时间按所选时区显示：%s" % (len(entries_now), 时钟.label(t)), "d"))
         print(color("  命令：/tz 换时区 · /import 路径 导入前后端 · /scan 重新索引 · /q 返回 · 结果中输编号看详情/启动", "d"))
         print()
@@ -690,9 +818,11 @@ def flow_import():
     print("    前后端：带 package.json / app.py / server.py / main.py 会自动识别后端命令；")
     print("            也可以自己在文件夹里放 后端命令.txt（第一行写启动命令）和 端口.txt")
     print()
-    path = ask("  把文件夹拖进窗口，或输入路径（回车返回）> ")
-    if not path.strip():
+    path = choose_folder()
+    if not path:
         return
+    clear()
+    header("导入网站")
     do_import(path)
     pause()
 
@@ -773,32 +903,31 @@ def flow_settings():
 # 主菜单
 # ----------------------------------------------------------------------------
 def menu_loop():
+    items = [
+        "1  私密双向聊天    两方选时区 · 时间校验码互验 · 一对一聊天/传文件",
+        "2  密码聊天室      多人公网聊天室（密码 %s）" % APP.chat_password(),
+        "3  搜索引擎        找本机软件 / 自带成品库 / 导入前后端",
+        "4  发布网站        把「我的网站」里的项目发到公网",
+        "5  导入网站        导入前端/后端文件夹",
+        "6  时区与设置      切时区 / 改昵称 / 改密码",
+        "0  退出",
+    ]
     while True:
-        clear()
-        header()
-        print("  " + color("1", "y") + "  私密双向聊天   " + color("两方选时区 · 时间校验码互验 · 一对一聊天/传文件", "d"))
-        print("  " + color("2", "y") + "  密码聊天室     " + color("多人公网聊天室（密码 %s）" % APP.chat_password(), "d"))
-        print("  " + color("3", "y") + "  搜索引擎       " + color("找软件 / 搜别人搭好的成品 / 导入前后端", "d"))
-        print("  " + color("4", "y") + "  发布网站       " + color("把「我的网站」里的项目发到公网", "d"))
-        print("  " + color("5", "y") + "  导入网站       " + color("导入前端/后端文件夹", "d"))
-        print("  " + color("6", "y") + "  时区与设置     " + color("切时区 / 改昵称 / 改密码", "d"))
-        print("  " + color("0", "y") + "  退出")
-        print()
-        c = ask(color("  请输入编号 > ", "c")).strip()
-        if c == "1":
-            flow_private()
-        elif c == "2":
-            flow_chatroom()
-        elif c == "3":
-            flow_search()
-        elif c == "4":
-            flow_publish_mine()
-        elif c == "5":
-            flow_import()
-        elif c == "6":
-            flow_settings()
-        elif c in ("0", "q", "exit", "退出"):
+        i = pick(items, "", "↑↓ 选择 · 回车确认 · 数字键也可以 · Esc 退出")
+        if i is None or i == 6:
             return
+        if i == 0:
+            flow_private()
+        elif i == 1:
+            flow_chatroom()
+        elif i == 2:
+            flow_search()
+        elif i == 3:
+            flow_publish_mine()
+        elif i == 4:
+            flow_import()
+        elif i == 5:
+            flow_settings()
 
 
 def cleanup():
