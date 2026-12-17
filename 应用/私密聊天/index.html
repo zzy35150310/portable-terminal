@@ -1,0 +1,912 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="theme-color" content="#0b0f18">
+<title>私密双向聊天</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  :root{
+    --bg:#0b0f18; --panel:#141a26; --panel2:#1b2233;
+    --line:rgba(255,255,255,.09); --text:#e9edf5; --dim:#8b96ab;
+    --accent:#6c8cff; --accent2:#a06bff; --ok:#33d69f; --warn:#ffb020;
+  }
+  html,body{height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased; overflow:hidden;
+  }
+  .hidden{display:none!important}
+  .screen{height:100vh;height:100dvh;display:flex;flex-direction:column}
+  .scroll{flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .wrap{width:100%;max-width:460px;margin:0 auto;padding:22px 18px 30px}
+
+  /* 通用卡片/按钮/输入 */
+  .glass{
+    background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02));
+    border:1px solid var(--line);border-radius:20px;
+    box-shadow:0 20px 50px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);
+  }
+  .btn{
+    width:100%;padding:14px;border:0;border-radius:14px;font-size:15px;font-weight:600;color:#fff;cursor:pointer;
+    background:linear-gradient(135deg,var(--accent),#4a6be0);box-shadow:0 8px 22px rgba(108,140,255,.32);
+    transition:.16s;font-family:inherit;
+  }
+  .btn:active{transform:scale(.975)}
+  .btn:disabled{opacity:.5}
+  .btn.ghost{background:rgba(255,255,255,.07);border:1px solid var(--line);box-shadow:none;color:#c6cfdf;font-weight:500}
+  .input{
+    width:100%;padding:13px 15px;border-radius:13px;font-size:15px;font-family:inherit;
+    background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--text);outline:none;transition:.18s;
+  }
+  .input:focus{border-color:rgba(108,140,255,.65);background:rgba(108,140,255,.08);box-shadow:0 0 0 4px rgba(108,140,255,.12)}
+  .input::placeholder{color:#5a6478}
+  .err{min-height:20px;margin-top:10px;font-size:12.5px;color:#ff7c7c;text-align:center}
+  .shake{animation:shake .38s}
+  @keyframes shake{0%,100%{transform:none}20%{transform:translateX(-7px)}40%{transform:translateX(7px)}60%{transform:translateX(-4px)}80%{transform:translateX(4px)}}
+  @keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  @keyframes pulse{50%{opacity:.4}}
+
+  /* 顶部品牌 */
+  .top{display:flex;align-items:center;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 12px) 16px 10px}
+  .brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:#cfd7e6}
+  .brand .lock{font-size:15px}
+  .pill{font-size:11px;color:var(--dim);background:rgba(255,255,255,.06);border:1px solid var(--line);padding:4px 9px;border-radius:999px}
+
+  /* 时区选择 */
+  h2.title{font-size:20px;font-weight:600;letter-spacing:.3px;text-align:center;margin-top:6px}
+  .sub{font-size:12.5px;color:var(--dim);text-align:center;margin:8px 0 18px;line-height:1.7}
+  .tzgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .tzitem{
+    text-align:left;padding:11px 12px;border-radius:13px;border:1px solid var(--line);cursor:pointer;
+    background:rgba(255,255,255,.04);color:var(--text);transition:.15s;font-family:inherit;
+  }
+  .tzitem:active{background:rgba(108,140,255,.18);border-color:rgba(108,140,255,.5)}
+  .tzitem .n{font-size:13.5px;font-weight:600}
+  .tzitem .c{font-size:11px;color:var(--dim);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tzitem .t{font-size:11.5px;color:#8fb0ff;margin-top:5px;font-variant-numeric:tabular-nums}
+
+  /* 大时钟卡片 */
+  .clockcard{padding:20px 18px;text-align:center;margin-bottom:16px}
+  .clockcard .who{font-size:11.5px;color:var(--dim);letter-spacing:1px}
+  .clockcard .big{font-size:44px;font-weight:700;letter-spacing:1.5px;font-variant-numeric:tabular-nums;margin:6px 0 2px;
+    background:linear-gradient(135deg,#dfe8ff,#9fb6ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .clockcard .date{font-size:13px;color:#aab5c9}
+  .clockcard .zone{font-size:11.5px;color:#7c8aa3;margin-top:5px}
+
+  /* 校验码 */
+  .codebox{display:flex;gap:8px;justify-content:center;margin:6px 0 10px}
+  .digit{
+    width:44px;height:56px;border-radius:13px;display:grid;place-items:center;font-size:28px;font-weight:700;
+    background:linear-gradient(180deg,rgba(108,140,255,.22),rgba(160,107,255,.12));
+    border:1px solid rgba(108,140,255,.45);color:#eaf0ff;font-variant-numeric:tabular-nums;
+    box-shadow:0 8px 22px rgba(80,90,220,.2);animation:pop .25s both;
+  }
+  .codehint{font-size:11.5px;color:var(--dim);text-align:center;line-height:1.7}
+  .codehint b{color:#ffcf7a;font-weight:600;font-variant-numeric:tabular-nums}
+
+  /* 输入 6 位码 */
+  #codeInput{font-size:24px;letter-spacing:10px;text-align:center;font-weight:600;padding:13px 10px;font-variant-numeric:tabular-nums}
+
+  /* 等待页 */
+  .waiting{display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;color:#9fb0cc;margin-top:14px}
+  .spinner{width:13px;height:13px;border-radius:50%;border:2px solid rgba(108,140,255,.25);border-top-color:#7f9dff;animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .step{display:flex;gap:10px;align-items:flex-start;margin-top:16px;padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.035);border:1px solid var(--line)}
+  .step .num{flex:0 0 auto;width:20px;height:20px;border-radius:50%;background:rgba(108,140,255,.22);color:#a9c0ff;font-size:11.5px;display:grid;place-items:center;font-weight:600;margin-top:1px}
+  .step .txt{font-size:12.5px;color:#a8b3c7;line-height:1.65}
+  .step .txt b{color:#e4ebf8}
+
+  /* 聊天页 */
+  #chatScreen{background:radial-gradient(700px 380px at 50% -12%,rgba(108,140,255,.14),transparent 62%),var(--bg)}
+  header.chat{
+    flex:0 0 auto;background:rgba(11,15,24,.86);backdrop-filter:blur(18px);border-bottom:1px solid var(--line);z-index:5;
+    padding:calc(env(safe-area-inset-top) + 9px) 14px 9px;
+  }
+  .chead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .chead .ttl{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px;white-space:nowrap}
+  .chead .ttl .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 9px var(--ok)}
+  .chead .ttl .dot.off{background:#5c6579;box-shadow:none}
+  .whoami{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+  .clocks{display:flex;gap:8px;margin-top:8px}
+  .clk{
+    flex:1 1 0;min-width:0;padding:7px 10px;border-radius:12px;background:rgba(255,255,255,.045);border:1px solid var(--line);
+  }
+  .clk .lb{font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clk .tm{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:1px;color:#dfe7f7}
+  .clk.other .tm{color:#b9c6e6}
+  .clk.mine{border-color:rgba(108,140,255,.35)}
+
+  #feed{
+    flex:1 1 auto;overflow-y:auto;overflow-x:hidden;padding:14px 12px 8px;display:flex;flex-direction:column;gap:12px;
+    -webkit-overflow-scrolling:touch;
+  }
+  #feed::-webkit-scrollbar{width:5px}
+  #feed::-webkit-scrollbar-thumb{background:rgba(255,255,255,.13);border-radius:4px}
+  .row{display:flex;gap:8px;max-width:100%;animation:pop .24s cubic-bezier(.2,.8,.2,1) both}
+  .row.mine{flex-direction:row-reverse}
+  .avatar{flex:0 0 auto;width:31px;height:31px;border-radius:10px;display:grid;place-items:center;font-size:12.5px;font-weight:600;color:#fff;margin-top:2px;user-select:none}
+  .row.mine .avatar{background:linear-gradient(135deg,var(--accent),var(--accent2))}
+  .row:not(.mine) .avatar{background:linear-gradient(135deg,#3a7d6e,#2c5a52)}
+  .box{max-width:min(78%,480px);display:flex;flex-direction:column;gap:4px}
+  .row.mine .box{align-items:flex-end}
+  .head{display:flex;gap:7px;align-items:baseline;padding:0 3px;font-size:11px}
+  .row.mine .head{flex-direction:row-reverse}
+  .who{color:#9aa6bd;font-weight:500}
+  .row.mine .who{color:#9db5ff}
+  .time{color:#525c70;font-variant-numeric:tabular-nums}
+  .bubble{
+    padding:9px 13px;border-radius:15px;border-top-left-radius:5px;font-size:14.5px;line-height:1.55;
+    background:var(--panel2);border:1px solid var(--line);word-break:break-word;white-space:pre-wrap;
+  }
+  .row.mine .bubble{
+    background:linear-gradient(135deg,#5776f0,#7a5ce0);border-color:transparent;border-top-left-radius:15px;border-top-right-radius:5px;
+    color:#fff;box-shadow:0 6px 18px rgba(96,110,240,.26);
+  }
+  .pic{display:block;width:auto;height:auto;max-width:220px;max-height:280px;border-radius:13px;border:1px solid var(--line);cursor:zoom-in;object-fit:contain;background:#0a0d13}
+  .filecard{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;text-decoration:none;background:var(--panel2);border:1px solid var(--line);min-width:185px;transition:.16s}
+  .filecard:active{background:#222a3a;transform:scale(.985)}
+  .ficon{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:16px;background:rgba(108,140,255,.16);color:#9db5ff;flex:0 0 auto}
+  .finfo{min-width:0}
+  .fname{font-size:13px;color:#dfe6f4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:175px}
+  .fsize{font-size:11px;color:var(--dim);margin-top:2px}
+  .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:6px;width:165px}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .2s}
+  .sysnote{align-self:center;font-size:11.5px;color:#7c87a0;background:rgba(255,255,255,.045);border:1px solid var(--line);padding:5px 12px;border-radius:999px;text-align:center}
+
+  footer.chat{
+    flex:0 0 auto;display:flex;align-items:flex-end;gap:8px;padding:9px 11px calc(env(safe-area-inset-bottom) + 9px);
+    background:rgba(11,15,24,.92);backdrop-filter:blur(18px);border-top:1px solid var(--line);
+  }
+  #attachBtn{flex:0 0 auto;width:41px;height:41px;border-radius:13px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:#a9b5ca;font-size:23px;line-height:1;cursor:pointer;display:grid;place-items:center;padding-bottom:3px}
+  #attachBtn:active{background:rgba(108,140,255,.25);color:#fff}
+  #input{flex:1 1 auto;resize:none;max-height:120px;padding:11px 14px;border-radius:13px;font-size:15px;line-height:1.4;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--text);outline:none;font-family:inherit}
+  #input:focus{border-color:rgba(108,140,255,.55);background:rgba(108,140,255,.06)}
+  #input::placeholder{color:#5a6478}
+  .send{flex:0 0 auto;padding:11px 15px;border-radius:13px;border:0;cursor:pointer;font-size:14px;font-weight:600;color:#fff;background:linear-gradient(135deg,var(--accent),#4a6be0);font-family:inherit}
+  .send:disabled{opacity:.42}
+  .send:active{transform:scale(.96)}
+
+  #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.93);display:grid;place-items:center;z-index:80;padding:20px;cursor:zoom-out}
+  #lightbox img{max-width:100%;max-height:100%;border-radius:10px}
+  .center-note{padding:36px 20px;text-align:center;color:#5f6b80;font-size:12.5px;line-height:1.8}
+  .ended{text-align:center;padding:60px 22px}
+  .ended .ic{font-size:42px;margin-bottom:14px}
+  .ended h3{font-size:17px;font-weight:600;margin-bottom:8px}
+  .ended p{font-size:13px;color:var(--dim);line-height:1.8}
+
+  @media (min-width: 900px){
+    .wrap{max-width:560px}
+    #feed{width:100%;max-width:800px;margin:0 auto}
+    header.chat, footer.chat{padding-left:calc((100% - 800px)/2 + 14px);padding-right:calc((100% - 800px)/2 + 14px)}
+  }
+</style>
+</head>
+<body>
+
+<!-- ① 选择时区 -->
+<div id="tzScreen" class="screen hidden">
+  <div class="top"><div class="brand"><span class="lock">🔐</span>私密双向聊天</div><span class="pill">第 1 步 / 共 3 步</span></div>
+  <div class="scroll"><div class="wrap">
+    <h2 class="title">选择你所在的时区</h2>
+    <div class="sub">两方都会看到自己的正常时间<br>校验码就是按“时间”生成的</div>
+    <div class="tzgrid" id="tzGrid"></div>
+  </div></div>
+</div>
+
+<!-- ② 输入主人校验码 -->
+<div id="joinScreen" class="screen hidden">
+  <div class="top"><div class="brand"><span class="lock">🔐</span>私密双向聊天</div><span class="pill">第 2 步 / 共 3 步</span></div>
+  <div class="scroll"><div class="wrap">
+    <div class="glass clockcard">
+      <div class="who">你的时间</div>
+      <div class="big" id="joinClock">--:--:--</div>
+      <div class="date" id="joinDate">—</div>
+      <div class="zone" id="joinZone">—</div>
+    </div>
+    <form id="joinForm" autocomplete="off" class="glass" style="padding:18px 16px 16px">
+      <div style="font-size:13.5px;font-weight:600;margin-bottom:10px">输入主人终端显示的 6 位校验码</div>
+      <input id="codeInput" class="input" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
+      <div style="font-size:13.5px;font-weight:600;margin:14px 0 8px">你的昵称</div>
+      <input id="nameInput" class="input" maxlength="12" placeholder="访客">
+      <button type="submit" class="btn" id="joinBtn" style="margin-top:16px">校验并进入</button>
+      <div class="err" id="joinErr"></div>
+      <button type="button" class="btn ghost" id="reTzBtn" style="margin-top:4px;padding:10px;font-size:13px">换一个时区</button>
+    </form>
+    <div class="step">
+      <div class="num">?</div>
+      <div class="txt">校验码每 <b>5 分钟</b>自动刷新一次，输错或过期的话，让主人在终端看一眼<b>最新的 6 位码</b>再告诉你。</div>
+    </div>
+  </div></div>
+</div>
+
+<!-- ③ 访客：等待主人确认 -->
+<div id="waitScreen" class="screen hidden">
+  <div class="top"><div class="brand"><span class="lock">🔐</span>私密双向聊天</div><span class="pill">第 3 步 / 共 3 步</span></div>
+  <div class="scroll"><div class="wrap">
+    <div class="glass clockcard" style="padding:16px 18px">
+      <div class="who">你的时间</div>
+      <div class="big" id="waitClock" style="font-size:30px">--:--:--</div>
+      <div class="date" id="waitDate">—</div>
+    </div>
+    <div class="glass" style="padding:20px 16px 18px;text-align:center">
+      <div style="font-size:13px;color:#8fe3c4;font-weight:600;margin-bottom:12px">✓ 已通过主人校验，这是你的访客校验码</div>
+      <div class="codebox" id="guestCodeBox"></div>
+      <div class="codehint"><b id="guestCodeLeft">--:--</b> 后自动刷新（当前这组可以给对方看）</div>
+      <div class="waiting"><span class="spinner"></span>等待主人确认…</div>
+    </div>
+    <div class="step">
+      <div class="num">1</div>
+      <div class="txt">把上面这 <b>6 位访客校验码</b> 告诉主人（发微信/念给TA听都行）</div>
+    </div>
+    <div class="step">
+      <div class="num">2</div>
+      <div class="txt">主人在终端里输入这组码并确认，<b>双向校验</b>就完成了，页面会自动进入聊天</div>
+    </div>
+  </div></div>
+</div>
+
+<!-- ③-b 主人网页端：输入访客校验码 -->
+<div id="hostConfirmScreen" class="screen hidden">
+  <div class="top"><div class="brand"><span class="lock">🔐</span>私密双向聊天 · 主持端</div><span class="pill">主人确认</span></div>
+  <div class="scroll"><div class="wrap">
+    <div class="glass clockcard">
+      <div class="who">你的时间</div>
+      <div class="big" id="hcClock">--:--:--</div>
+      <div class="date" id="hcDate">—</div>
+      <div class="zone" id="hcZone">—</div>
+    </div>
+    <div class="glass" style="padding:18px 16px 16px" id="hcBox">
+      <div style="font-size:13.5px;font-weight:600;margin-bottom:10px" id="hcTitle">对方已通过你的校验 ✓</div>
+      <div id="hcCodeWrap" class="hidden" style="text-align:center;margin-bottom:12px">
+        <div style="font-size:11.5px;color:var(--dim);margin-bottom:6px">对方的访客校验码（也可以直接在终端里输）</div>
+        <div class="codebox" id="hostSeeGuestCode"></div>
+        <div class="codehint"><b id="hcLeft">--:--</b> 后刷新</div>
+      </div>
+      <input id="hcInput" class="input" inputmode="numeric" maxlength="6" placeholder="输入 6 位访客校验码" style="font-size:20px;letter-spacing:8px;text-align:center">
+      <button class="btn" id="hcBtn" style="margin-top:14px">确认，开始聊天</button>
+      <div class="err" id="hcErr"></div>
+    </div>
+    <div class="waiting" id="hcWait"><span class="spinner"></span>等待对方通过校验并进来…</div>
+  </div></div>
+</div>
+
+<!-- ④ 聊天 -->
+<div id="chatScreen" class="screen hidden">
+  <header class="chat">
+    <div class="chead">
+      <div class="ttl"><span class="dot" id="onlineDot"></span>🔒 <span id="chatTitle">私密对话</span></div>
+      <div class="whoami" id="chatWhoami"></div>
+    </div>
+    <div class="clocks">
+      <div class="clk mine"><div class="lb" id="clkMyLb">我的时间</div><div class="tm" id="clkMyTm">--:--:--</div></div>
+      <div class="clk other"><div class="lb" id="clkOtherLb">对方时间</div><div class="tm" id="clkOtherTm">--:--:--</div></div>
+    </div>
+  </header>
+  <main id="feed"></main>
+  <footer class="chat">
+    <input type="file" id="fileInput" multiple hidden>
+    <button id="attachBtn" title="发送文件">＋</button>
+    <textarea id="input" rows="1" placeholder="说点什么…（可拖入文件、粘贴截图）"></textarea>
+    <button id="sendBtn" class="send">发送</button>
+  </footer>
+</div>
+
+<!-- ⑤ 已结束 -->
+<div id="closedScreen" class="screen hidden">
+  <div class="scroll"><div class="wrap ended">
+    <div class="ic">🔒</div>
+    <h3>对话已结束</h3>
+    <p>主人已经关闭了这个私密房间。<br>想再聊就让主人重新开一个房间。</p>
+  </div></div>
+</div>
+
+<div id="lightbox" class="hidden"><img alt=""></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TZ_LIST = [
+    ['Asia/Shanghai', '北京时间', '北京 / 上海 / 济南'],
+    ['Asia/Hong_Kong', '香港时间', '香港'],
+    ['Asia/Taipei', '台北时间', '台北'],
+    ['Asia/Tokyo', '日本时间', '东京'],
+    ['Asia/Seoul', '韩国时间', '首尔'],
+    ['Asia/Singapore', '新加坡时间', '新加坡'],
+    ['Asia/Bangkok', '泰国时间', '曼谷'],
+    ['Asia/Kolkata', '印度时间', '新德里'],
+    ['Asia/Dubai', '迪拜时间', '迪拜'],
+    ['Europe/Moscow', '莫斯科时间', '莫斯科'],
+    ['Europe/Berlin', '德国时间', '柏林'],
+    ['Europe/Paris', '法国时间', '巴黎'],
+    ['Europe/London', '英国时间', '伦敦'],
+    ['America/New_York', '纽约时间', '纽约 / 华盛顿'],
+    ['America/Chicago', '芝加哥时间', '芝加哥'],
+    ['America/Los_Angeles', '洛杉矶时间', '洛杉矶 / 旧金山'],
+    ['America/Sao_Paulo', '圣保罗时间', '圣保罗'],
+    ['Australia/Sydney', '悉尼时间', '悉尼 / 堪培拉'],
+    ['Pacific/Auckland', '奥克兰时间', '奥克兰 / 惠灵顿'],
+    ['UTC', '世界标准时间', 'UTC']
+  ];
+  var WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+  var Q = {};
+  location.search.replace(/[?&]([^=&]+)=([^&]*)/g, function (_, k, v) { Q[decodeURIComponent(k)] = decodeURIComponent(v); });
+  var RID = Q.r || '';
+  var HOST_TOKEN = Q.h || '';
+  var IS_HOST_LINK = !!HOST_TOKEN;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = null;            // 最近一次 state 响应
+  var role = IS_HOST_LINK ? 'host' : 'guest';
+  var guestToken = '';         // 访客令牌
+  var myTz = '';               // 我选的时区
+  var myName = '';
+  var skew = 0;                // 服务器时间 - 本机时间
+  var lastId = 0;
+  var rendered = {};
+  var pollAbort = false;
+  var chatStarted = false;
+
+  function getGuestTok() {
+    if (guestToken) return guestToken;
+    try { guestToken = localStorage.getItem('pv_tok_' + RID) || ''; } catch (e) {}
+    return guestToken;
+  }
+  function setGuestTok(t) {
+    guestToken = t;
+    try { localStorage.setItem('pv_tok_' + RID, t); } catch (e) {}
+  }
+  function nowSec() { return Date.now() / 1000 + skew; }
+
+  // ---------- 时间格式化 ----------
+  var fmtCache = {};
+  function fmtTz(tz, ts, opts) {
+    var key = tz + '|' + JSON.stringify(opts);
+    if (!fmtCache[key]) {
+      try { fmtCache[key] = new Intl.DateTimeFormat('zh-CN', Object.assign({ timeZone: tz, hour12: false }, opts)); }
+      catch (e) { fmtCache[key] = new Intl.DateTimeFormat('zh-CN', Object.assign({ hour12: false }, opts)); }
+    }
+    var parts = fmtCache[key].formatToParts(new Date(ts * 1000));
+    var o = {};
+    parts.forEach(function (p) { o[p.type] = p.value; });
+    return o;
+  }
+  function clockStr(tz, ts) {
+    var o = fmtTz(tz, ts, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return (o.hour === '24' ? '00' : o.hour) + ':' + o.minute + ':' + o.second;
+  }
+  function hmStr(tz, ts) {
+    var o = fmtTz(tz, ts, { hour: '2-digit', minute: '2-digit' });
+    return (o.hour === '24' ? '00' : o.hour) + ':' + o.minute;
+  }
+  function dateStr(tz, ts) {
+    var o = fmtTz(tz, ts, { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    var wk = '';
+    try {
+      var wd = new Date(ts * 1000);
+      var parts2 = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, weekday: 'short' }).format(wd);
+      wk = parts2.replace('周', '星期').replace('星期天', '星期日');
+    } catch (e) {}
+    return o.year + '-' + o.month + '-' + o.day + '  ' + (wk || '');
+  }
+  function tzLabel(tz) {
+    for (var i = 0; i < TZ_LIST.length; i++) if (TZ_LIST[i][0] === tz) return TZ_LIST[i][1];
+    return tz;
+  }
+  function tzShort(tz) {
+    for (var i = 0; i < TZ_LIST.length; i++) if (TZ_LIST[i][0] === tz) return TZ_LIST[i][1];
+    return tz;
+  }
+  function tzPreview(tz) {
+    try {
+      var s = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, timeZoneName: 'shortOffset' }).formatToParts(new Date());
+      for (var i = 0; i < s.length; i++) if (s[i].type === 'timeZoneName') return s[i].value.replace('GMT', 'UTC');
+    } catch (e) {}
+    return tz;
+  }
+
+  function show(id) {
+    ['tzScreen', 'joinScreen', 'waitScreen', 'hostConfirmScreen', 'chatScreen', 'closedScreen'].forEach(function (s) {
+      $(s).classList.toggle('hidden', s !== id);
+    });
+  }
+
+  // ---------- 接口 ----------
+  function apiGet(path, params) {
+    var qs = Object.keys(params).filter(function (k) { return params[k] !== '' && params[k] !== undefined && params[k] !== null; })
+      .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
+    return fetch('/_pv/' + path + '?' + qs).then(function (r) { return r.json(); });
+  }
+  function apiPost(path, body) {
+    return fetch('/_pv/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); });
+  }
+  function applySkew(s) {
+    if (s && typeof s.server_now === 'number') skew = s.server_now - Date.now() / 1000;
+  }
+
+  // ---------- 时钟刷新 ----------
+  function setBigClock(tz, clockId, dateId, zoneId) {
+    $(clockId).textContent = clockStr(tz, nowSec());
+    if (dateId) $(dateId).textContent = dateStr(tz, nowSec());
+    if (zoneId) $(zoneId).textContent = tzLabel(tz) + ' · ' + tzPreview(tz);
+  }
+
+  // ---------- 时区选择 ----------
+  function renderTzGrid() {
+    var g = $('tzGrid');
+    g.innerHTML = '';
+    TZ_LIST.forEach(function (t) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tzitem';
+      var n = document.createElement('div'); n.className = 'n'; n.textContent = t[1];
+      var c = document.createElement('div'); c.className = 'c'; c.textContent = t[2] + ' · ' + tzPreview(t[0]);
+      var tm = document.createElement('div'); tm.className = 't'; tm.textContent = clockStr(t[0], nowSec());
+      tm.setAttribute('data-tz', t[0]);
+      b.appendChild(n); b.appendChild(c); b.appendChild(tm);
+      b.onclick = function () {
+        myTz = t[0];
+        try { localStorage.setItem('pv_tz', myTz); } catch (e) {}
+        goJoin();
+      };
+      g.appendChild(b);
+    });
+    setInterval(function () {
+      var t = nowSec();
+      var arr = g.querySelectorAll('.t');
+      for (var i = 0; i < arr.length; i++) arr[i].textContent = clockStr(arr[i].getAttribute('data-tz'), t);
+    }, 500);
+  }
+
+  // 全局时钟动画
+  setInterval(function () {
+    var t = nowSec();
+    if (!$('joinScreen').classList.contains('hidden') && myTz) setBigClock(myTz, 'joinClock', 'joinDate', 'joinZone');
+    if (!$('waitScreen').classList.contains('hidden') && myTz) {
+      $('waitClock').textContent = clockStr(myTz, t);
+      $('waitDate').textContent = dateStr(myTz, t) + ' · ' + tzLabel(myTz);
+    }
+    if (!$('hostConfirmScreen').classList.contains('hidden') && state) {
+      var htz = state.my_tz || state.host_tz;
+      setBigClock(htz, 'hcClock', 'hcDate', 'hcZone');
+      var left = (state._leftBase || 0) - (t - (state._leftAt || t));
+      if (left < 0) left = 0;
+      var m = Math.floor(left / 60), s = Math.floor(left % 60);
+      $('hcLeft').textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+      if (left <= 0) refreshStateSoon();
+    }
+    if (!$('chatScreen').classList.contains('hidden') && state) {
+      var myTz2 = state.my_tz, oTz = state.other_tz;
+      $('clkMyLb').textContent = '我的时间 · ' + tzShort(myTz2);
+      $('clkOtherLb').textContent = (IS_HOST_LINK ? '对方时间' : '主人时间') + ' · ' + tzShort(oTz);
+      $('clkMyTm').textContent = clockStr(myTz2, t);
+      $('clkOtherTm').textContent = clockStr(oTz, t);
+    }
+    // 访客等待页倒计时
+    if (!$('waitScreen').classList.contains('hidden') && state) {
+      var l2 = (state._leftBase || 0) - (t - (state._leftAt || t));
+      if (l2 < 0) l2 = 0;
+      var mm = Math.floor(l2 / 60), ss = Math.floor(l2 % 60);
+      $('guestCodeLeft').textContent = (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+      if (l2 <= 0) refreshStateSoon();
+    }
+  }, 250);
+
+  var _refreshPending = false;
+  function refreshStateSoon() {
+    if (_refreshPending) return;
+    _refreshPending = true;
+    setTimeout(function () { _refreshPending = false; loadState(); }, 300);
+  }
+  function stampLeft(st) {
+    st._leftAt = nowSec();
+    st._leftBase = (typeof st.code_left === 'number') ? st.code_left : 300;
+  }
+
+  // ---------- 状态机 ----------
+  function loadState() {
+    if (!RID) { showClosed('链接不完整'); return Promise.resolve(); }
+    var params = { r: RID };
+    if (IS_HOST_LINK) params.h = HOST_TOKEN; else if (getGuestTok()) params.t = getGuestTok();
+    return apiGet('api/state', params).then(function (st) {
+      if (!st || st.status === 'gone') { showClosed('房间不存在或已过期'); return; }
+      applySkew(st);
+      stampLeft(st);
+      state = st;
+      if (st.status === 'closed') { showClosed(); return; }
+      if (IS_HOST_LINK) {
+        routeHost(st);
+      } else {
+        routeGuest(st);
+      }
+    }).catch(function () {});
+  }
+
+  function routeHost(st) {
+    if (st.status === 'active' || st.status === 'waiting_host') {
+      if (st.status === 'active') { enterChat(st); return; }
+      // waiting_host：显示访客校验码 + 输入框
+      show('hostConfirmScreen');
+      $('hcWait').classList.add('hidden');
+      $('hcBox').classList.remove('hidden');
+      $('hcTitle').textContent = '「' + (st.guest_name || '访客') + '」已通过你的校验 ✓';
+      renderCodeBox('hostSeeGuestCode', st.other_code || st.my_code || '');
+      // 轮询等待状态变化（对方确认/进入聊天）
+      setTimeout(function () { if (state && state.status === 'waiting_host') loadState(); }, 1800);
+    } else {
+      // waiting_guest：等对方打开链接
+      show('hostConfirmScreen');
+      $('hcBox').classList.add('hidden');
+      $('hcWait').classList.remove('hidden');
+      $('hcWait').innerHTML = '<span class="spinner"></span>等待对方打开链接并输入你的校验码…';
+      setTimeout(function () { if (state && state.status === 'waiting_guest') loadState(); }, 2000);
+    }
+  }
+
+  function routeGuest(st) {
+    if (!myTz) { try { myTz = localStorage.getItem('pv_tz') || ''; } catch (e) {} }
+    if (st.role === 'guest') {
+      if (st.status === 'active') { enterChat(st); return; }
+      if (st.status === 'waiting_host') {
+        show('waitScreen');
+        renderCodeBox('guestCodeBox', st.my_code || '');
+        setTimeout(function () { if (state && state.status === 'waiting_host') loadState(); }, 1800);
+        return;
+      }
+    }
+    // 未通过校验：选时区 -> 填校验码
+    var savedTz = '';
+    try { savedTz = localStorage.getItem('pv_tz') || ''; } catch (e) {}
+    if (st && st.guest_joined && st.status !== 'waiting_guest' && !getGuestTok()) {
+      // 别人已经进来了
+      showClosed('这个房间已经有人了');
+      return;
+    }
+    if (savedTz && !myTz) myTz = savedTz;
+    if (myTz) goJoin(); else show('tzScreen');
+  }
+
+  function renderCodeBox(id, code) {
+    var box = $(id);
+    box.innerHTML = '';
+    code = String(code || '').padEnd(6, '·');
+    for (var i = 0; i < 6; i++) {
+      var d = document.createElement('div');
+      d.className = 'digit';
+      d.textContent = code[i];
+      d.style.animationDelay = (i * 35) + 'ms';
+      box.appendChild(d);
+    }
+  }
+
+  function goJoin() {
+    show('joinScreen');
+    try { $('nameInput').value = localStorage.getItem('pv_name') || ''; } catch (e) {}
+    setBigClock(myTz, 'joinClock', 'joinDate', 'joinZone');
+    setTimeout(function () { try { $('codeInput').focus(); } catch (e) {} }, 200);
+  }
+
+  $('reTzBtn').onclick = function () { myTz = ''; try { localStorage.removeItem('pv_tz'); } catch (e) {} show('tzScreen'); };
+
+  $('joinForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = $('codeInput').value.replace(/\D/g, '');
+    var name = $('nameInput').value.trim().slice(0, 12) || ('访客' + Math.floor(100 + Math.random() * 900));
+    var errBox = $('joinErr');
+    if (code.length !== 6) { errBox.textContent = '请输入 6 位数字校验码'; return; }
+    errBox.textContent = '';
+    var btn = $('joinBtn'); btn.disabled = true; btn.textContent = '校验中…';
+    apiPost('api/join', { r: RID, code: code, tz: myTz, name: name }).then(function (j) {
+      if (!j.ok) {
+        errBox.textContent = j.error || '校验失败';
+        var card = $('joinForm');
+        card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+        return;
+      }
+      setGuestTok(j.token);
+      myName = name;
+      try { localStorage.setItem('pv_name', name); } catch (e2) {}
+      applySkew(j.state); stampLeft(j.state); state = j.state;
+      show('waitScreen');
+      renderCodeBox('guestCodeBox', j.state.my_code || '');
+      setTimeout(function () { if (state && state.status === 'waiting_host') loadState(); }, 1500);
+    }).catch(function () { errBox.textContent = '网络不太好，再试一次'; })
+      .then(function () { btn.disabled = false; btn.textContent = '校验并进入'; });
+  });
+
+  $('codeInput').addEventListener('input', function () {
+    this.value = this.value.replace(/\D/g, '').slice(0, 6);
+  });
+  $('hcInput').addEventListener('input', function () {
+    this.value = this.value.replace(/\D/g, '').slice(0, 6);
+  });
+
+  // 主人网页端确认访客码
+  $('hcBtn').onclick = function () {
+    var code = $('hcInput').value.replace(/\D/g, '');
+    var errBox = $('hcErr');
+    if (code.length !== 6) { errBox.textContent = '请输入 6 位数字'; return; }
+    errBox.textContent = '';
+    var btn = $('hcBtn'); btn.disabled = true; btn.textContent = '确认中…';
+    apiPost('api/host_confirm', { r: RID, h: HOST_TOKEN, code: code }).then(function (j) {
+      if (!j.ok) {
+        errBox.textContent = j.error || '校验失败';
+        return;
+      }
+      applySkew(j.state); stampLeft(j.state); state = j.state;
+      enterChat(j.state);
+    }).catch(function () { errBox.textContent = '网络不太好，再试一次'; })
+      .then(function () { btn.disabled = false; btn.textContent = '确认，开始聊天'; });
+  };
+
+  // 对方点“校验并进入”后，主人页每 2 秒刷新 state（由 routeHost 的 setTimeout 负责）
+
+  function showClosed(msg) {
+    show('closedScreen');
+    if (msg) {
+      var p = document.querySelector('#closedScreen p');
+      if (p) p.textContent = msg;
+    }
+    try { localStorage.removeItem('pv_tok_' + RID); } catch (e) {}
+  }
+
+  // ---------- 聊天 ----------
+  function enterChat(st) {
+    state = st;
+    show('chatScreen');
+    if (chatStarted) return;
+    chatStarted = true;
+    role = st.role || role;
+    $('chatTitle').textContent = (st.other_name || '对方') + ' ↔ ' + (st.my_name || '我');
+    $('chatWhoami').textContent = '我是 ' + (st.my_name || '') + (role === 'host' ? '（主人）' : '');
+    $('feed').innerHTML = '';
+    rendered = {};
+    lastId = 0;
+    updateOnline(st.other_online);
+    loadMessages();
+    startMsgLoop();
+  }
+
+  function updateOnline(on) {
+    var d = $('onlineDot');
+    if (on) d.classList.remove('off'); else d.classList.add('off');
+  }
+
+  function loadMessages() {
+    var tokParam = role === 'host' ? { r: RID, h: HOST_TOKEN } : { r: RID, t: getGuestTok() };
+    tokParam.since = 0; tokParam.wait = 0;
+    return apiGet('api/messages', tokParam).then(function (j) {
+      if (!j || !j.ok) {
+        if (j && j.status === 'closed') showClosed();
+        return;
+      }
+      applySkew(j);
+      if (j.status === 'closed') { showClosed(); return; }
+      updateOnline(j.other_online);
+      if (!j.msgs || !j.msgs.length) {
+        var n = document.createElement('div');
+        n.className = 'center-note'; n.id = 'emptyNote';
+        n.textContent = '双向校验完成 ✓ 这里只有你们两个人，发条消息吧';
+        $('feed').appendChild(n);
+      }
+      (j.msgs || []).forEach(function (m) { addMsg(m); });
+      scrollBottom();
+    }).catch(function () {});
+  }
+
+  function startMsgLoop() {
+    (function loop() {
+      if (pollAbort) return;
+      var params = role === 'host' ? { r: RID, h: HOST_TOKEN } : { r: RID, t: getGuestTok() };
+      params.since = lastId; params.wait = 25;
+      apiGet('api/messages', params).then(function (j) {
+        if (!j || !j.ok) {
+          if (j && j.status === 'closed') { showClosed(); return; }
+          setTimeout(loop, 1500); return;
+        }
+        applySkew(j);
+        if (j.status === 'closed') { showClosed(); return; }
+        updateOnline(j.other_online);
+        var has = false;
+        (j.msgs || []).forEach(function (m) { addMsg(m); has = true; });
+        if (has) {
+          var note = $('emptyNote'); if (note) note.remove();
+        }
+        setTimeout(loop, 120);
+      }).catch(function () { setTimeout(loop, 1600); });
+    })();
+  }
+
+  function nearBottom() {
+    var f = $('feed');
+    return f.scrollHeight - f.scrollTop - f.clientHeight < 160;
+  }
+  function scrollBottom() { var f = $('feed'); f.scrollTop = f.scrollHeight; }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+  function fileIcon(name) {
+    var ext = (name.split('.').pop() || '').toLowerCase();
+    if (['mp4', 'mov', 'mkv', 'avi', 'webm'].indexOf(ext) >= 0) return '🎬';
+    if (['mp3', 'wav', 'm4a', 'flac'].indexOf(ext) >= 0) return '🎵';
+    if (['zip', 'rar', '7z', 'tar', 'gz'].indexOf(ext) >= 0) return '📦';
+    if (ext === 'pdf') return '📄';
+    if (['doc', 'docx', 'txt', 'md'].indexOf(ext) >= 0) return '📝';
+    if (['xls', 'xlsx', 'csv'].indexOf(ext) >= 0) return '📊';
+    if (['ppt', 'pptx'].indexOf(ext) >= 0) return '📽';
+    if (['apk', 'exe', 'dmg', 'pkg'].indexOf(ext) >= 0) return '⚙️';
+    return '📎';
+  }
+
+  function addMsg(m) {
+    if (!m || rendered[m.id]) return;
+    rendered[m.id] = 1;
+    if (m.id > lastId) lastId = m.id;
+    var stick = nearBottom();
+    var mine = (m.role === role);
+    var row = el('div', 'row' + (mine ? ' mine' : ''));
+    row.appendChild(el('div', 'avatar', (m.name || '匿').slice(0, 1)));
+    var box = el('div', 'box');
+    var head = el('div', 'head');
+    head.appendChild(el('span', 'who', mine ? '我' : (m.name || '对方')));
+    head.appendChild(el('span', 'time', hmStr(state.my_tz, m.ts)));
+    box.appendChild(head);
+    if (m.type === 'file' && m.file) {
+      var f = m.file;
+      if ((f.mime || '').indexOf('image/') === 0) {
+        var img = el('img', 'pic');
+        img.src = f.url; img.alt = f.name || ''; img.loading = 'lazy';
+        img.onclick = function () { var lb = $('lightbox'); lb.querySelector('img').src = f.url; lb.classList.remove('hidden'); };
+        box.appendChild(img);
+      } else {
+        var a = el('a', 'filecard');
+        a.href = f.url; a.setAttribute('download', f.name || 'file');
+        a.appendChild(el('div', 'ficon', fileIcon(f.name || '')));
+        var info = el('div', 'finfo');
+        info.appendChild(el('div', 'fname', f.name || '文件'));
+        info.appendChild(el('div', 'fsize', fmtSize(f.size) + ' · 点击下载'));
+        a.appendChild(info);
+        box.appendChild(a);
+      }
+    } else {
+      box.appendChild(el('div', 'bubble', m.text || ''));
+    }
+    row.appendChild(box);
+    $('feed').appendChild(row);
+    if (stick || mine) scrollBottom();
+  }
+
+  $('lightbox').onclick = function () { this.classList.add('hidden'); this.querySelector('img').src = ''; };
+
+  function sendText() {
+    var t = $('input').value.trim();
+    if (!t || !state || state.status !== 'active') return;
+    $('input').value = '';
+    autoGrow();
+    $('sendBtn').disabled = true;
+    var body = role === 'host' ? { r: RID, h: HOST_TOKEN, type: 'text', text: t } : { r: RID, t: getGuestTok(), type: 'text', text: t };
+    apiPost('api/send', body).then(function (j) {
+      if (j.ok && j.msg) { lastId = Math.max(lastId, j.msg.id); addMsg(j.msg); }
+    }).catch(function () {}).then(function () { $('sendBtn').disabled = false; });
+  }
+  $('sendBtn').onclick = sendText;
+  function autoGrow() { var i = $('input'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 120) + 'px'; }
+  $('input').addEventListener('input', autoGrow);
+  $('input').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
+  });
+
+  // ---------- 发文件 ----------
+  function uploadOne(file, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      var q = role === 'host' ? ('?r=' + encodeURIComponent(RID) + '&h=' + encodeURIComponent(HOST_TOKEN))
+                              : ('?r=' + encodeURIComponent(RID) + '&t=' + encodeURIComponent(getGuestTok()));
+      xhr.open('POST', '/_pv/api/upload' + q + '&name=' + encodeURIComponent(file.name || 'file'));
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = function (e) { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+      xhr.onload = function () {
+        try {
+          var j = JSON.parse(xhr.responseText);
+          if (j.ok) resolve(j.file); else reject(new Error(j.error || '上传失败'));
+        } catch (e) { reject(new Error('上传失败')); }
+      };
+      xhr.onerror = function () { reject(new Error('网络中断')); };
+      xhr.send(file);
+    });
+  }
+
+  function uploadBubble(name) {
+    var stick = nearBottom();
+    var row = el('div', 'row mine');
+    row.appendChild(el('div', 'avatar', '我'));
+    var box = el('div', 'box');
+    var card = el('div', 'filecard');
+    card.appendChild(el('div', 'ficon', fileIcon(name)));
+    var info = el('div', 'finfo');
+    info.appendChild(el('div', 'fname', name));
+    var st = el('div', 'fsize', '0%');
+    info.appendChild(st);
+    var bar = el('div', 'bar'); var fill = el('i'); bar.appendChild(fill); info.appendChild(bar);
+    card.appendChild(info); box.appendChild(card); row.appendChild(box);
+    $('feed').appendChild(row);
+    if (stick) scrollBottom();
+    return {
+      set: function (p) { var v = Math.round(p * 100); st.textContent = v + '%'; fill.style.width = v + '%'; },
+      fail: function (msg) { st.textContent = '失败：' + msg; fill.style.width = '100%'; fill.style.background = '#e05c5c'; setTimeout(function () { row.remove(); }, 2600); },
+      remove: function () { row.remove(); }
+    };
+  }
+
+  function uploadFiles(files) {
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length || !state || state.status !== 'active') return;
+    var chain = Promise.resolve();
+    list.forEach(function (f) {
+      chain = chain.then(function () {
+        var b = uploadBubble(f.name || '文件');
+        return uploadOne(f, function (p) { b.set(p); }).then(function (file) {
+          b.remove();
+          var body = role === 'host'
+            ? { r: RID, h: HOST_TOKEN, type: 'file', file: file }
+            : { r: RID, t: getGuestTok(), type: 'file', file: file };
+          return apiPost('api/send', body);
+        }).then(function (j) {
+          if (j && j.ok && j.msg) { lastId = Math.max(lastId, j.msg.id); addMsg(j.msg); }
+        }).catch(function (e) { b.fail(e.message || '出错'); });
+      });
+    });
+  }
+
+  $('attachBtn').onclick = function () { $('fileInput').click(); };
+  $('fileInput').onchange = function () { uploadFiles(this.files); this.value = ''; };
+
+  document.addEventListener('dragover', function (e) {
+    if (!$('chatScreen').classList.contains('hidden')) e.preventDefault();
+  });
+  document.addEventListener('drop', function (e) {
+    if ($('chatScreen').classList.contains('hidden')) return;
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+  });
+  document.addEventListener('paste', function (e) {
+    if ($('chatScreen').classList.contains('hidden')) return;
+    var items = (e.clipboardData && e.clipboardData.items) || [];
+    var files = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file') {
+        var f = items[i].getAsFile();
+        if (f) {
+          if (!f.name || f.name === 'image.png') f = new File([f], '截图_' + Date.now() + '.png', { type: f.type });
+          files.push(f);
+        }
+      }
+    }
+    if (files.length) { e.preventDefault(); uploadFiles(files); }
+  });
+
+  // ---------- 启动 ----------
+  renderTzGrid();
+  if (!RID) { showClosed('链接不完整，请重新打开主人发给你的链接'); return; }
+  loadState();
+})();
+</script>
+</body>
+</html>

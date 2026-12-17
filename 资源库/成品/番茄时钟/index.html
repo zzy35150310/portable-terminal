@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#140d0d">
+<title>番茄时钟</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:22px;
+    background:radial-gradient(700px 460px at 50% -5%,#3b1a16,#120c0c 68%);color:#f4eae8;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .card{width:100%;max-width:380px;text-align:center}
+  h1{font-size:15px;font-weight:600;letter-spacing:3px;color:#e9b3a8}
+  .modes{display:flex;gap:8px;justify-content:center;margin:16px 0 24px}
+  .mode{border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#c9b3ae;font-size:12.5px;
+    padding:7px 14px;border-radius:999px;cursor:pointer;font-family:inherit;transition:.18s}
+  .mode.on{background:linear-gradient(135deg,#ff7a59,#e0483a);color:#fff;border-color:transparent;box-shadow:0 6px 18px rgba(224,72,58,.4)}
+  .ring{position:relative;width:250px;height:250px;margin:0 auto}
+  .ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+  .ring circle{fill:none;stroke-width:10;stroke-linecap:round}
+  .bg{stroke:rgba(255,255,255,.08)}
+  .fg{stroke:url(#g);transition:stroke-dashoffset .3s linear}
+  .time{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .time .t{font-size:52px;font-weight:700;letter-spacing:1px;font-variant-numeric:tabular-nums}
+  .time .s{font-size:12px;color:#b89b95;margin-top:4px;letter-spacing:1.5px}
+  .btns{display:flex;gap:10px;justify-content:center;margin-top:26px}
+  .btn{font-family:inherit;font-size:14px;font-weight:600;padding:12px 26px;border-radius:14px;border:0;cursor:pointer;transition:.15s}
+  .btn:active{transform:scale(.96)}
+  .primary{color:#fff;background:linear-gradient(135deg,#ff7a59,#e0483a);box-shadow:0 8px 22px rgba(224,72,58,.4);min-width:120px}
+  .ghost{color:#c9b3ae;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}
+  .stats{margin-top:22px;font-size:12.5px;color:#a88d88}
+  .stats b{color:#ffb4a4;font-size:16px;margin:0 3px}
+  .tip{margin-top:10px;font-size:11px;color:#6f5b58}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a7a"/><stop offset="1" stop-color="#e0483a"/></linearGradient>
+</defs></svg>
+<div class="card">
+  <h1>🍅 番茄时钟</h1>
+  <div class="modes">
+    <button class="mode on" data-mode="focus">专注 25</button>
+    <button class="mode" data-mode="short">短休 5</button>
+    <button class="mode" data-mode="long">长休 15</button>
+  </div>
+  <div class="ring">
+    <svg viewBox="0 0 250 250"><circle class="bg" cx="125" cy="125" r="112"/><circle class="fg" id="fg" cx="125" cy="125" r="112"/></svg>
+    <div class="time"><div class="t" id="t">25:00</div><div class="s" id="s">准备开始</div></div>
+  </div>
+  <div class="btns">
+    <button class="btn primary" id="startBtn">开始</button>
+    <button class="btn ghost" id="resetBtn">重置</button>
+  </div>
+  <div class="stats">今天已完成 <b id="done">0</b> 个番茄</div>
+  <div class="tip">电脑/手机息屏后计时仍按真实时间校准</div>
+</div>
+<script>
+(function(){
+  var MODES={focus:{m:25,label:'专注中'},short:{m:5,label:'短休中'},long:{m:15,label:'长休中'}};
+  var mode='focus', total=MODES.focus.m*60, remain=total, endAt=0, running=false, timer=null;
+  var C=2*Math.PI*112, fg=document.getElementById('fg');
+  fg.style.strokeDasharray=C;
+  function todayKey(){var d=new Date();return 'pomo_'+d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate();}
+  function getDone(){return parseInt(localStorage.getItem(todayKey())||'0',10);}
+  function setDone(n){localStorage.setItem(todayKey(),n);}
+  var audioCtx=null;
+  function beep(times){
+    try{
+      audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+      for(var i=0;i<times;i++){(function(k){
+        setTimeout(function(){
+          var o=audioCtx.createOscillator(),g=audioCtx.createGain();
+          o.type='sine';o.frequency.value=880;g.gain.setValueAtTime(0.001,audioCtx.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.25,audioCtx.currentTime+0.02);
+          g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+0.35);
+          o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+0.4);
+        },k*450);
+      })(i);}
+    }catch(e){}
+  }
+  function render(){
+    var mm=Math.floor(remain/60), ss=remain%60;
+    document.getElementById('t').textContent=(mm<10?'0':'')+mm+':'+(ss<10?'0':'')+ss;
+    fg.style.strokeDashoffset=C*(1-remain/total);
+    document.title=(running?(mm+':'+(ss<10?'0':'')+ss+' · '):'')+'番茄时钟';
+  }
+  function tick(){
+    if(!running)return;
+    remain=Math.max(0,Math.round((endAt-Date.now())/1000));
+    if(remain<=0){
+      running=false;clearInterval(timer);
+      document.getElementById('startBtn').textContent='开始';
+      document.getElementById('s').textContent='完成！';
+      if(mode==='focus'){setDone(getDone()+1);beep(3);}else{beep(2);}
+      updateStats();render();return;
+    }
+    render();
+  }
+  function start(){
+    if(running){running=false;clearInterval(timer);document.getElementById('startBtn').textContent='继续';document.getElementById('s').textContent='已暂停';return;}
+    if(remain<=0)remain=total;
+    running=true;endAt=Date.now()+remain*1000;
+    document.getElementById('startBtn').textContent='暂停';
+    document.getElementById('s').textContent=MODES[mode].label;
+    clearInterval(timer);timer=setInterval(tick,250);
+    try{if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume();}catch(e){}
+  }
+  function reset(){
+    running=false;clearInterval(timer);remain=total;
+    document.getElementById('startBtn').textContent='开始';
+    document.getElementById('s').textContent='准备开始';render();
+  }
+  function updateStats(){document.getElementById('done').textContent=getDone();}
+  Array.prototype.forEach.call(document.querySelectorAll('.mode'),function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call(document.querySelectorAll('.mode'),function(x){x.classList.remove('on');});
+      b.classList.add('on');mode=b.getAttribute('data-mode');total=MODES[mode].m*60;reset();
+    };
+  });
+  document.getElementById('startBtn').onclick=start;
+  document.getElementById('resetBtn').onclick=reset;
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&running)tick();});
+  updateStats();render();
+})();
+</script>
+</body>
+</html>

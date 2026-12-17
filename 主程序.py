@@ -1,0 +1,840 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+便携终端系统 v2.0 · 主程序（终端界面）
+  1 私密双向聊天（主人端在终端，访客端在网页；两方选时区看正常时间，时间生成相互校验码）
+  2 密码聊天室（原来的多人聊天室）
+  3 搜索引擎（搜软件/成品，按所选时区显示收录时间，可导入前后端）
+  4 发布网站（把「我的网站」里的项目发到公网）
+  5 导入网站（导入前后端文件夹到「我的网站」）
+  6 时区与设置
+"""
+
+import os
+import sys
+import time
+import json
+import select
+import codecs
+import shutil
+import termios
+import tty
+import re
+import unicodedata
+import webbrowser
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+import 时钟          # noqa: E402
+import 私密          # noqa: E402
+import 搜索引擎      # noqa: E402
+import 服务器 as APP  # noqa: E402
+
+CFG = APP.CONFIG
+SRV = None
+TUN = None
+
+C = {"g": "\033[32m", "y": "\033[33m", "c": "\033[36m", "r": "\033[31m",
+     "b": "\033[1m", "d": "\033[2m", "0": "\033[0m"}
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def color(s, k):
+    return C.get(k, "") + str(s) + C["0"]
+
+
+def strip_ansi(s):
+    return ANSI_RE.sub("", str(s))
+
+
+def dwidth(s):
+    w = 0
+    for ch in strip_ansi(s):
+        w += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return w
+
+
+def pad(s, width):
+    return s + " " * max(0, width - dwidth(s))
+
+
+def clear():
+    sys.stdout.write("\033[2J\033[H")
+    sys.stdout.flush()
+
+
+def box(lines, key="c"):
+    inner = max(dwidth(l) for l in lines) + 2
+    print("  " + color("╭" + "─" * inner + "╮", key))
+    for l in lines:
+        print("  " + color("│", key) + " " + pad(l, inner - 1) + color("│", key))
+    print("  " + color("╰" + "─" * inner + "╯", key))
+
+
+def beep():
+    sys.stdout.write("\a")
+    sys.stdout.flush()
+
+
+def ask(prompt):
+    return input(prompt)
+
+
+def pause(msg="  按回车返回…"):
+    try:
+        input(color(msg, "d"))
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def copy_clip(text):
+    try:
+        import subprocess
+        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        return False
+
+
+def fmt_size(n):
+    n = float(n or 0)
+    if n < 1024:
+        return "%d B" % n
+    if n < 1048576:
+        return "%.1f KB" % (n / 1024)
+    if n < 1073741824:
+        return "%.1f MB" % (n / 1048576)
+    return "%.2f GB" % (n / 1073741824)
+
+
+def tz():
+    t = CFG.get("timezone") or "Asia/Shanghai"
+    return t if 时钟.valid_tz(t) else "Asia/Shanghai"
+
+
+# ----------------------------------------------------------------------------
+# 终端头部（带实时时钟）
+# ----------------------------------------------------------------------------
+def header(sub=""):
+    t = tz()
+    title = "便携终端系统 v2.0" + (("  ·  " + sub) if sub else "")
+    clock_line = "🕒 " + 时钟.fmt_full(t)
+    zone_line = "🌐 时区：" + 时钟.label(t)
+    box([title, clock_line + "   " + zone_line])
+    print()
+
+
+# ----------------------------------------------------------------------------
+# 时区选择
+# ----------------------------------------------------------------------------
+def choose_timezone():
+    cur = tz()
+    print(color("  请选择时区（两方都用正常时间，按各自所在时区显示）", "b"))
+    print()
+    for i, (tid, cn, city) in enumerate(时钟.TIMEZONES, 1):
+        now_s = 时钟.fmt_clock(tid)
+        mark = color(" ← 当前", "g") if tid == cur else ""
+        print("  " + color("%2d" % i, "y") + ") %s  %s   现在 %s  %s%s" % (
+            cn, 时钟.offset_str(tid), now_s, color(city, "d"), mark))
+    print()
+    c = ask("  输入编号（或直接输入时区名如 Asia/Tokyo，回车保持当前）> ").strip()
+    if not c:
+        return cur
+    chosen = None
+    if c.isdigit() and 1 <= int(c) <= len(时钟.TIMEZONES):
+        chosen = 时钟.TIMEZONES[int(c) - 1][0]
+    elif 时钟.valid_tz(c):
+        chosen = c
+    if not chosen:
+        print(color("  没认出这个时区，保持：%s" % 时钟.label(cur), "y"))
+        time.sleep(1.2)
+        return cur
+    APP.save_config(timezone=chosen)
+    print(color("  ✓ 时区已切换为：%s" % 时钟.label(chosen), "g"))
+    time.sleep(0.8)
+    return chosen
+
+
+# ----------------------------------------------------------------------------
+# 服务器 / 隧道
+# ----------------------------------------------------------------------------
+def ensure_server():
+    global SRV
+    if SRV is None:
+        SRV = APP.LocalServer()
+        SRV.start()
+    return SRV
+
+
+def ensure_tunnel():
+    global TUN
+    ensure_server()
+    if TUN is None:
+        TUN = APP.Tunnel(say=lambda s: print(color("    · " + s, "d")))
+    if TUN.is_local_only():
+        return TUN.ensure(SRV.port)
+    if TUN.alive() and TUN.port == SRV.port:
+        return TUN.url
+    print(color("  ⏳ 正在申请免费公网网址（一般 5~30 秒）…", "d"))
+    url = TUN.ensure(SRV.port)
+    return url
+
+
+def publish_dir(d, local_only=False):
+    """把目录设为当前发布站点 -> 申请公网网址 -> 打开浏览器。返回公网网址或 None"""
+    ensure_server()
+    ok, note = APP.set_site(d, say=lambda s: print(color("    · " + s, "d")))
+    if not ok:
+        print(color("  ❌ " + note, "r"))
+        return None
+    print(color("  📁 正在发布：%s   （%s）" % (os.path.basename(d), note), "d"))
+    url = ensure_tunnel()
+    local = SRV.local_url()
+    if not url:
+        print(color("  ❌ 免费通道都没连上，稍后再试（本地预览：%s）" % local, "r"))
+        return None
+    copied = copy_clip(url)
+    lines = []
+    if url.startswith("http://127.0.0.1"):
+        lines.append("🖥  本地网址：" + url + color("  （仅本机可访问）", "d"))
+    else:
+        lines.append("🌍 公网网址：" + color(url, "b"))
+        lines.append("   已复制到剪贴板，直接粘贴发给别人" if copied else "   复制这条网址发给别人")
+    lines.append("💻 本机打开：" + local)
+    print()
+    box(lines, "c")
+    print()
+    try:
+        webbrowser.open(local)
+    except Exception:
+        pass
+    return url
+
+
+# ----------------------------------------------------------------------------
+# 1. 私密双向聊天（主人端）
+# ----------------------------------------------------------------------------
+def print_incoming(room, m):
+    ts = 时钟.fmt_hm(room.host_tz, m.get("ts", time.time()))
+    who = m.get("name") or room.guest_name or "对方"
+    if m.get("type") == "file" and m.get("file"):
+        f = m["file"]
+        kind = "图片" if str(f.get("mime", "")).startswith("image/") else "文件"
+        link = (SRV.local_url() if SRV else "") + str(f.get("url") or "")
+        sys.stdout.write("\r\033[K" + color("  [%s] " % ts, "d") + color(who + " ", "c")
+                         + "发来%s：%s（%s）" % (kind, f.get("name"), fmt_size(f.get("size"))) + "\n")
+        sys.stdout.write(color("          点开查看/下载：" + link, "d") + "\n")
+    else:
+        sys.stdout.write("\r\033[K" + color("  [%s] " % ts, "d") + color(who + "：", "c")
+                         + str(m.get("text") or "") + "\n")
+
+
+def term_chat(room):
+    """终端里的主持端聊天：实时收消息 + 输入发送 + /file 发文件"""
+    fd = sys.stdin.fileno()
+    is_tty = sys.stdin.isatty()
+    old = None
+    if is_tty:
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+
+    buf = ""
+    last_id = 0
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    esc = False
+    prompt_s = color("你 > ", "c")
+    done = False
+
+    def redraw():
+        sys.stdout.write("\r\033[K" + prompt_s + buf)
+        sys.stdout.flush()
+
+    def emit(text):
+        sys.stdout.write("\r\033[K" + text + "\n" + prompt_s + buf)
+        sys.stdout.flush()
+
+    clear()
+    header("私密双向聊天 · 只有你们两个人")
+    box(["✓ 双向校验完成，通道已加密隔离（只有你们两人能收发）",
+         "对方：" + (room.guest_name or "访客") + "   " +
+         "对方时间 " + 时钟.cn_name(room.guest_tz or room.host_tz) + " " +
+         时钟.fmt_clock(room.guest_tz or room.host_tz) + "  （" + 时钟.offset_str(room.guest_tz or room.host_tz) + "）",
+         "你的时间 " + 时钟.fmt_clock(room.host_tz) + "  " + 时钟.label(room.host_tz)], "g")
+    print(color("  直接打字回车 = 发送   /file 文件路径 = 发文件（文件可拖进窗口）   /help 帮助   /quit 结束", "d"))
+    print(color("  对方发来的图片/文件会显示本机链接，按住 Cmd 点击即可打开", "d"))
+    print()
+    redraw()
+    time.sleep(0.05)
+
+    def handle_line(line):
+        nonlocal last_id
+        line = line.strip()
+        if not line:
+            return
+        low = line.lower()
+        if low in ("/q", "/quit", "/exit", "/退出"):
+            done_flag[0] = True
+            return
+        if low in ("/help", "/h", "/帮助"):
+            emit(color("  命令：/file 路径 发文件 · /quit 结束对话 · /who 看对方时间 · 其余文字直接发送", "d"))
+            return
+        if low in ("/who", "/时间"):
+            emit(color("  你：%s  |  对方（%s）：%s" % (
+                时钟.fmt_full(room.host_tz), 时钟.cn_name(room.guest_tz or room.host_tz),
+                时钟.fmt_full(room.guest_tz or room.host_tz)), "d"))
+            return
+        if low.startswith("/file ") or low.startswith("/f ") or low.startswith("/发文件 "):
+            p = line.split(" ", 1)[1].strip().replace("\\ ", " ")
+            try:
+                m = APP.pv_host_send_file(room, p)
+                last_id = max(last_id, m["id"])
+                emit(color("  📎 已发送文件：%s（%s）" % (m["file"]["name"], fmt_size(m["file"]["size"])), "g"))
+            except FileNotFoundError:
+                emit(color("  ❌ 找不到文件：%s" % p, "r"))
+            except Exception as e:
+                emit(color("  ❌ 发送失败：%s" % e, "r"))
+            return
+        m = APP.pv_host_send_text(room, line)
+        if m:
+            last_id = max(last_id, m["id"])
+        emit(color("  [%s] 我（%s）：%s" % (时钟.fmt_hm(room.host_tz, m["ts"]), room.host_name, line), "d"))
+
+    done_flag = [False]
+
+    try:
+        while not done_flag[0]:
+            if room.status == "closed":
+                emit(color("  🔒 对方已离开 / 房间已结束", "y"))
+                break
+            new, st = room.wait_msgs(last_id, 0)
+            for m in new:
+                last_id = max(last_id, m["id"])
+                if m.get("role") == "host":
+                    if m.get("type") == "file":
+                        emit(color("  [%s] 我（网页端）发了文件：%s" % (
+                            时钟.fmt_hm(room.host_tz, m["ts"]), m.get("file", {}).get("name")), "d"))
+                    else:
+                        emit(color("  [%s] 我（网页端）：%s" % (时钟.fmt_hm(room.host_tz, m["ts"]), m.get("text")), "d"))
+                    continue
+                print_incoming(room, m)
+                redraw()
+            if is_tty:
+                r, _, _ = select.select([fd], [], [], 0.15)
+                if not r:
+                    continue
+                data = os.read(fd, 4096)
+                if not data:
+                    break
+                for ch in dec.decode(data):
+                    if esc:
+                        if ch.isalpha() or ch == "~":
+                            esc = False
+                        continue
+                    if ch == "\x1b":
+                        esc = True
+                        continue
+                    if ch == "\x03":
+                        raise KeyboardInterrupt
+                    if ch == "\x04":
+                        if not buf:
+                            raise KeyboardInterrupt
+                        continue
+                    if ch in ("\x7f", "\b"):
+                        buf = buf[:-1]
+                        redraw()
+                        continue
+                    if ch in ("\r", "\n"):
+                        line, buf = buf, ""
+                        sys.stdout.write("\r\033[K" + prompt_s + line + "\n")
+                        sys.stdout.flush()
+                        handle_line(line)
+                        if not done_flag[0]:
+                            redraw()
+                        continue
+                    if ord(ch) < 32:
+                        continue
+                    buf += ch
+                    redraw()
+            else:
+                line = sys.stdin.readline()
+                if not line:
+                    break
+                handle_line(line)
+    except (KeyboardInterrupt, EOFError):
+        pass
+    finally:
+        if old is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        print()
+
+
+def flow_private():
+    clear()
+    header("私密双向聊天")
+    t = tz()
+    print(color("  🔐 私密双向聊天：只有你们两个人能进", "b"))
+    print()
+    print("  " + color("规则：", "c") + "两方各自选时区 → 看到自己的正常时间 → 时间生成 6 位校验码 → 相互校验")
+    print("    ① 你这里显示「主人校验码」，对方打开链接选好时区后输入它")
+    print("    ② 对方通过后，页面显示「访客校验码」，对方告诉你，你在这里输入确认")
+    print("    ③ 双向校验完成 → 一对一聊天，可发文字 / 图片 / 文件")
+    print()
+    print("  🕒 你的时间：" + color(时钟.fmt_full(t), "b"))
+    print("  🌐 你的时区：" + 时钟.label(t) + color("   （主菜单 6 里可以换）", "d"))
+    print()
+    default_name = CFG.get("nickname") or "主人"
+    name = ask("  你的昵称（直接回车用「%s」）> " % default_name).strip()[:12] or default_name
+    APP.save_config(nickname=name)
+
+    url = ensure_tunnel()
+    if not url:
+        print(color("  ❌ 免费公网通道都没连上，稍后再试", "r"))
+        pause()
+        return
+
+    room = 私密.create_room(name, t)
+    link = url.rstrip("/") + "/_pv/?r=" + room.id
+    copied = copy_clip(link)
+    local_link = SRV.local_url() + "/_pv/?r=" + room.id
+    host_web = SRV.local_url() + "/_pv/?r=" + room.id + "&h=" + room.host_token
+
+    clear()
+    header("私密双向聊天 · 等待对方")
+    box([
+        "🔐 房间号：" + room.id + "    主人：" + name,
+        "🕒 你的时间：" + 时钟.fmt_full(t),
+        "🌐 时区：" + 时钟.label(t),
+        "",
+        "🔗 把这条私密链接发给对方：",
+        "   " + color(link, "b"),
+        ("   （已复制到剪贴板，直接粘贴）" if copied else "   （复制这条链接发给对方）"),
+        "🖥  本机测试链接：" + local_link,
+        "",
+        "🪟 不想在终端打字？本机浏览器主持端：",
+        "   " + host_web,
+    ], "c")
+    print()
+
+    # 等待访客通过主人校验码
+    t0 = time.time()
+    last_slot_shown = None
+    try:
+        while room.status == "waiting_guest":
+            if time.time() - t0 > 1800:
+                sys.stdout.write("\r\033[K")
+                print(color("  ⌛ 等了 30 分钟没人进来，房间自动关闭。", "y"))
+                room.close()
+                pause()
+                return
+            code = room.host_code()
+            left = 时钟.code_left()
+            slot = code
+            sys.stdout.write("\r\033[K   🔑 主人校验码：" + color(code, "b") + "（%s）   剩余 %02d:%02d 自动刷新   %s" % (
+                时钟.fmt_clock(t), left // 60, left % 60, color("等待对方打开链接…", "d")))
+            sys.stdout.flush()
+            if slot != last_slot_shown and last_slot_shown is not None:
+                sys.stdout.write("\n" + color("   🔄 校验码已自动刷新为 %s（旧的还能再用 5 分钟）" % code, "y"))
+            last_slot_shown = slot
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print()
+        room.close()
+        print(color("  已取消。", "d"))
+        time.sleep(0.6)
+        return
+
+    sys.stdout.write("\r\033[K")
+    beep()
+    print(color("  🔔 「%s」已通过你的校验！" % room.guest_name, "g"))
+    print("  对方时区：" + color(时钟.label(room.guest_tz), "b") + "   对方现在的时间：" + color(时钟.fmt_full(room.guest_tz), "b"))
+    print("  对方页面现在显示着一组 6 位「访客校验码」，请问对方要过来，在下面输入：")
+    print()
+    try:
+        while True:
+            if room.status == "active":
+                break
+            c = ask("  请输入对方告诉你的 6 位访客校验码（q 取消）> ").strip()
+            if c.lower() in ("q", "quit", "退出"):
+                room.close()
+                print(color("  已取消，房间关闭。", "d"))
+                pause()
+                return
+            ok, msg = room.host_confirm(c)
+            if ok:
+                break
+            print(color("  ❌ " + msg, "r"))
+    except KeyboardInterrupt:
+        print()
+        room.close()
+        return
+
+    beep()
+    term_chat(room)
+
+    room.close()
+    clear()
+    header("私密双向聊天 · 已结束")
+    print(color("  🔒 对话已结束，房间已关闭。", "d"))
+    print(color("  （公网网址还在，可以回到主菜单再开一个新的私密房间）", "d"))
+    pause()
+
+
+# ----------------------------------------------------------------------------
+# 2. 密码聊天室
+# ----------------------------------------------------------------------------
+def flow_chatroom():
+    clear()
+    header("密码聊天室")
+    url = publish_dir(APP.CHAT_SITE, local_only=False)
+    if url:
+        print("  🔑 访问密码：" + color(APP.chat_password(), "y"))
+        print(color("  在浏览器里打开后输入密码即可聊天、发文件（跟之前一样）", "d"))
+    pause("  按回车停止并返回主菜单…")
+
+
+# ----------------------------------------------------------------------------
+# 3. 搜索引擎
+# ----------------------------------------------------------------------------
+def render_entry(e, i, t):
+    print("  %s%s  %s  %s" % (
+        color(str(i).rjust(2) + ")", "y"), e["emoji"], color(e["name"], "b"),
+        color("[" + e["source"] + "]", "d")))
+    print("     " + e["desc"])
+    tags = " ".join("#" + x for x in e["tags"][:6])
+    when = 时钟.fmt_short(t, e["added"])
+    print("     " + color(tags, "c") + color("  收录 %s（%s · %s）" % (when, 时钟.cn_name(t), 搜索引擎.ago_text(e["added"])), "d"))
+
+
+def flow_search():
+    last_results = []
+    while True:
+        clear()
+        header("系统搜索引擎")
+        t = tz()
+        entries_now = 搜索引擎.scan()
+        print("  🔎 搜索这个系统里的软件：内置应用 · 我的网站 · 成品库（别人搭好的东西）")
+        print(color("  共 %d 个软件   收录时间按所选时区显示：%s" % (len(entries_now), 时钟.label(t)), "d"))
+        print(color("  命令：/tz 换时区 · /import 路径 导入前后端 · /scan 重新索引 · /q 返回 · 结果中输编号看详情/启动", "d"))
+        print()
+        try:
+            q = ask(color("  搜索 > ", "c")).strip()
+        except KeyboardInterrupt:
+            return
+        if not q:
+            continue
+        low = q.lower()
+        if low in ("/q", "/quit", "q", "exit", "返回"):
+            return
+        if low == "/tz":
+            choose_timezone()
+            continue
+        if low == "/scan":
+            print(color("  ✓ 已重新扫描，共 %d 个软件" % len(搜索引擎.scan()), "g"))
+            pause()
+            continue
+        if low.startswith("/import") or low.startswith("/导入"):
+            parts = q.split(" ", 1)
+            path = parts[1].strip() if len(parts) > 1 else ask("  要导入的文件夹路径（可拖进来）> ").strip()
+            do_import(path)
+            pause()
+            continue
+        if q.isdigit():
+            idx = int(q)
+            if 1 <= idx <= len(last_results):
+                open_detail(last_results[idx - 1])
+                continue
+
+        entries = 搜索引擎.scan()
+        results = 搜索引擎.search(entries, q)
+        last_results = results
+        clear()
+        header("系统搜索引擎 · 结果")
+        print("  关键词：" + color(q, "b") + color("    在 %d 个软件里找到 %d 个结果   时间：%s" % (len(entries), len(results), 时钟.label(t)), "d"))
+        print()
+        if not results:
+            print(color("  没找到相关软件。试试搜：", "y") + "时钟 / 待办 / 聊天 / 记账 / 便签 / 私密 / 文件")
+            print(color("  或者输入 /import 路径 导入自己的前端/后端文件夹", "d"))
+            print()
+            pause()
+            continue
+        for i, e in enumerate(results[:12], 1):
+            render_entry(e, i, t)
+            print()
+        print(color("  输入编号（1~%d）查看详情 / 启动 / 导入    直接回车继续搜索" % min(len(results), 12), "d"))
+        try:
+            c = ask("  编号或新关键词 > ").strip()
+        except KeyboardInterrupt:
+            return
+        if not c:
+            continue
+        if c.isdigit() and 1 <= int(c) <= min(len(results), 12):
+            open_detail(results[int(c) - 1])
+        else:
+            # 继续用新关键词搜：直接回到循环开头意味着要重新输入；这里用 last_query 技巧简化：
+            results2 = 搜索引擎.search(entries, c)
+            last_results = results2
+            clear()
+            header("系统搜索引擎 · 结果")
+            print("  关键词：" + color(c, "b") + color("    找到 %d 个结果   时间：%s" % (len(results2), 时钟.label(t)), "d"))
+            print()
+            if not results2:
+                print(color("  没找到相关软件。", "y"))
+                pause()
+                continue
+            for i, e in enumerate(results2[:12], 1):
+                render_entry(e, i, t)
+                print()
+            try:
+                c2 = ask(color("  输入编号看详情（回车返回搜索）> ", "c")).strip()
+            except KeyboardInterrupt:
+                return
+            if c2.isdigit() and 1 <= int(c2) <= min(len(results2), 12):
+                open_detail(results2[int(c2) - 1])
+
+
+def open_detail(e):
+    while True:
+        clear()
+        header("软件详情")
+        t = tz()
+        lines = [
+            e["emoji"] + "  " + e["name"] + "    v" + e["version"],
+            "来源：" + e["source"] + "    作者：" + e["author"],
+            "收录时间：" + 时钟.fmt_short(t, e["added"]) + "（" + 时钟.cn_name(t) + " · " + 搜索引擎.ago_text(e["added"]) + "）",
+        ]
+        box(lines, "c")
+        print()
+        print("  " + e["desc"])
+        print("  " + color(" ".join("#" + x for x in e["tags"]), "c"))
+        print(color("  目录：" + e["dir"], "d"))
+        if e.get("has_backend"):
+            print(color("  类型：前后端项目（带 后端命令.txt，发布时会自动启动后端）", "d"))
+        print()
+        if e["kind"] == "builtin":
+            print("  1) 启动它（回到对应功能）")
+            print("  0) 返回")
+            c = ask("  选择 > ").strip()
+            if c == "1":
+                if e.get("action") == "private":
+                    flow_private()
+                    return
+                if e.get("action") == "chat":
+                    flow_chatroom()
+                    return
+            elif c == "0":
+                return
+            continue
+
+        print("  1) 发布到公网（并打开浏览器）")
+        if e["kind"] == "library":
+            print("  2) 导入到「我的网站」")
+        print("  3) 只在本机预览（不申请公网）")
+        print("  0) 返回")
+        c = ask("  选择 > ").strip()
+        if c == "0":
+            return
+        if c == "1":
+            clear(); header("发布 · " + e["name"])
+            url = publish_dir(e["dir"])
+            pause("  按回车停止发布并返回…")
+            return
+        if c == "2" and e["kind"] == "library":
+            ok, res = 搜索引擎.import_folder(e["dir"])
+            if not ok:
+                print(color("  ❌ " + res, "r"))
+                pause()
+                continue
+            print(color("  ✓ 已导入到「我的网站/%s」（%d 个文件，%s）" % (res["name"], res["files"], res["kind"]), "g"))
+            ans = ask("  要现在发布「%s」到公网吗？(y/n) > " % res["name"]).strip().lower()
+            if ans in ("y", "yes", "是", "好"):
+                clear(); header("发布 · " + res["name"])
+                publish_dir(res["dir"])
+                pause("  按回车停止发布并返回…")
+            return
+        if c == "3":
+            ensure_server()
+            ok, note = APP.set_site(e["dir"], say=lambda s: print(color("    · " + s, "d")))
+            print(color("  📁 已切到本地预览：%s  %s" % (e["name"], note), "d"))
+            print("  🖥  本机打开：" + color(SRV.local_url(), "c"))
+            try:
+                webbrowser.open(SRV.local_url())
+            except Exception:
+                pass
+            pause("  按回车返回…")
+            return
+
+
+def do_import(path):
+    path = (path or "").strip().strip('"').strip("'").replace("\\ ", " ")
+    if not path:
+        print(color("  没有填路径", "y"))
+        return False
+    ok, res = 搜索引擎.import_folder(path)
+    if not ok:
+        print(color("  ❌ " + res, "r"))
+        return False
+    print(color("  ✓ 导入成功：「我的网站/%s」" % res["name"], "g"))
+    print("    文件数：%d    类型：%s" % (res["files"], res["kind"]))
+    print(color("    现在可以在搜索引擎里搜到它，也可以去主菜单 4「发布网站」发到公网", "d"))
+    return True
+
+
+def flow_import():
+    clear()
+    header("导入网站")
+    print(color("  把做好的前端/后端文件夹导入到「我的网站」", "b"))
+    print("    纯前端：文件夹里有 index.html 就行")
+    print("    前后端：带 package.json / app.py / server.py / main.py 会自动识别后端命令；")
+    print("            也可以自己在文件夹里放 后端命令.txt（第一行写启动命令）和 端口.txt")
+    print()
+    path = ask("  把文件夹拖进窗口，或输入路径（回车返回）> ")
+    if not path.strip():
+        return
+    do_import(path)
+    pause()
+
+
+# ----------------------------------------------------------------------------
+# 4. 发布网站
+# ----------------------------------------------------------------------------
+def flow_publish_mine():
+    while True:
+        clear()
+        header("发布网站")
+        items = []
+        if os.path.isdir(APP.MY_SITES_DIR):
+            for n in sorted(os.listdir(APP.MY_SITES_DIR)):
+                d = os.path.join(APP.MY_SITES_DIR, n)
+                if n.startswith(".") or not os.path.isdir(d):
+                    continue
+                if os.path.isfile(os.path.join(d, "index.html")) or os.path.isfile(os.path.join(d, "后端命令.txt")):
+                    items.append((n, d))
+        print(color("  「我的网站」里的项目：", "b"))
+        print()
+        if not items:
+            print(color("    还没有项目。去主菜单 5「导入网站」导入一个，或者搜成品库一键导入。", "d"))
+            pause()
+            return
+        for i, (n, d) in enumerate(items, 1):
+            tag = "前后端" if os.path.isfile(os.path.join(d, "后端命令.txt")) else "静态前端"
+            print("  %2d) %s  %s" % (i, color(n, "b"), color("· " + tag, "d")))
+        print("   0) 返回")
+        print()
+        c = ask("  选择要发布的编号 > ").strip()
+        if c in ("0", "", "q"):
+            return
+        if c.isdigit() and 1 <= int(c) <= len(items):
+            name, d = items[int(c) - 1]
+            clear(); header("发布 · " + name)
+            publish_dir(d)
+            pause("  按回车停止发布并返回…")
+
+
+# ----------------------------------------------------------------------------
+# 6. 时区与设置
+# ----------------------------------------------------------------------------
+def flow_settings():
+    while True:
+        clear()
+        header("时区与设置")
+        print("  当前时区：" + color(时钟.label(tz()), "b") + "    现在：" + 时钟.fmt_full(tz()))
+        print("  当前昵称：" + color(CFG.get("nickname") or "主人", "b"))
+        print("  聊天室密码：" + color(APP.chat_password(), "y"))
+        print()
+        print("  1) 切换时区（两方各自选，时间校验码、搜索收录时间都跟着走）")
+        print("  2) 修改我的昵称")
+        print("  3) 修改密码聊天室的访问密码")
+        print("  0) 返回")
+        print()
+        c = ask("  选择 > ").strip()
+        if c == "1":
+            clear(); header("时区设置")
+            choose_timezone()
+        elif c == "2":
+            v = ask("  新昵称（最多 12 字）> ").strip()[:12]
+            if v:
+                APP.save_config(nickname=v)
+                print(color("  ✓ 已保存", "g"))
+                time.sleep(0.7)
+        elif c == "3":
+            v = ask("  新的聊天室密码 > ").strip()
+            if v:
+                APP.save_config(chat_password=v)
+                print(color("  ✓ 已保存（下次打开密码聊天室生效）", "g"))
+                time.sleep(0.9)
+        elif c in ("0", "", "q"):
+            return
+
+
+# ----------------------------------------------------------------------------
+# 主菜单
+# ----------------------------------------------------------------------------
+def menu_loop():
+    while True:
+        clear()
+        header()
+        print("  " + color("1", "y") + "  私密双向聊天   " + color("两方选时区 · 时间校验码互验 · 一对一聊天/传文件", "d"))
+        print("  " + color("2", "y") + "  密码聊天室     " + color("多人公网聊天室（密码 %s）" % APP.chat_password(), "d"))
+        print("  " + color("3", "y") + "  搜索引擎       " + color("找软件 / 搜别人搭好的成品 / 导入前后端", "d"))
+        print("  " + color("4", "y") + "  发布网站       " + color("把「我的网站」里的项目发到公网", "d"))
+        print("  " + color("5", "y") + "  导入网站       " + color("导入前端/后端文件夹", "d"))
+        print("  " + color("6", "y") + "  时区与设置     " + color("切时区 / 改昵称 / 改密码", "d"))
+        print("  " + color("0", "y") + "  退出")
+        print()
+        c = ask(color("  请输入编号 > ", "c")).strip()
+        if c == "1":
+            flow_private()
+        elif c == "2":
+            flow_chatroom()
+        elif c == "3":
+            flow_search()
+        elif c == "4":
+            flow_publish_mine()
+        elif c == "5":
+            flow_import()
+        elif c == "6":
+            flow_settings()
+        elif c in ("0", "q", "exit", "退出"):
+            return
+
+
+def cleanup():
+    global TUN
+    if TUN is not None:
+        try:
+            TUN.stop()
+        except Exception:
+            pass
+    try:
+        APP.stop_backend()
+    except Exception:
+        pass
+
+
+def main():
+    os.system("")
+    first_run = (not os.path.isfile(APP.CONFIG_FILE)) or (not 时钟.valid_tz(CFG.get("timezone")))
+    if first_run:
+        clear()
+        print()
+        print("  ╭──────────────────────────────────────────────────────╮")
+        print("  │        欢迎使用 便携终端系统 v2.0                     │")
+        print("  │  先选你所在的时区，系统会按正常时间走                 │")
+        print("  ╰──────────────────────────────────────────────────────╯")
+        print()
+        choose_timezone()
+    try:
+        menu_loop()
+    except (KeyboardInterrupt, EOFError):
+        pass
+    cleanup()
+    print()
+    print(color("  已退出，公网隧道已关闭。", "d"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

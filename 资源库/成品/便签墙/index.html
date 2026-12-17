@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14120c">
+<title>便签墙</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{min-height:100vh;background:#12110d;color:#f1ecdf;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:26px 18px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:760px;margin:0 auto}
+  h1{font-size:20px;font-weight:600;display:flex;align-items:center;gap:9px}
+  .sub{font-size:12px;color:#8a8370;margin:6px 0 18px}
+  .bar{display:flex;gap:9px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
+  .bar input{flex:1;min-width:180px;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);
+    color:#f1ecdf;font-size:14px;outline:none;font-family:inherit}
+  .bar input:focus{border-color:rgba(255,210,90,.6)}
+  .colors{display:flex;gap:6px}
+  .dot{width:22px;height:22px;border-radius:50%;cursor:pointer;border:2px solid transparent;transition:.15s}
+  .dot.on{border-color:#fff;transform:scale(1.12)}
+  .bar button{border:0;padding:12px 18px;border-radius:12px;font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;color:#2a2413;
+    background:linear-gradient(135deg,#ffe08a,#f5c542);box-shadow:0 6px 18px rgba(245,197,66,.3)}
+  .bar button:active{transform:scale(.96)}
+  .wall{columns:220px 3;column-gap:12px}
+  @media(max-width:560px){.wall{columns:2;column-gap:10px}}
+  .note{break-inside:avoid;margin-bottom:12px;padding:13px 13px 10px;border-radius:6px 6px 14px 6px;color:#2b2618;
+    box-shadow:0 10px 22px rgba(0,0,0,.35);animation:pop .25s both;position:relative;min-height:86px;display:flex;flex-direction:column}
+  @keyframes pop{from{opacity:0;transform:scale(.94) rotate(-1deg)}to{opacity:1;transform:none}}
+  .note .txt{font-size:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word;flex:1;outline:none}
+  .note .meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:10.5px;color:rgba(43,38,24,.55)}
+  .note .del{border:0;background:none;color:rgba(43,38,24,.5);font-size:13px;cursor:pointer;padding:2px 4px}
+  .note .del:hover{color:#b03030}
+  .empty{text-align:center;color:#6f6856;font-size:13px;padding:40px 0;line-height:1.9}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📝 便签墙</h1>
+  <div class="sub">随手记点东西，自动保存；点便签上的文字可以直接改</div>
+  <form class="bar" id="form">
+    <input id="inp" maxlength="200" placeholder="写一张新便签…" autocomplete="off">
+    <div class="colors" id="colors"></div>
+    <button type="submit">贴上墙</button>
+  </form>
+  <div class="wall" id="wall"></div>
+  <div class="empty" id="empty">墙上还没有便签</div>
+</div>
+<script>
+(function(){
+  var KEY='notes_wall_v1';
+  var COLORS=[
+    {bg:'linear-gradient(180deg,#ffe9a8,#ffd976)',name:'yellow'},
+    {bg:'linear-gradient(180deg,#ffc9d8,#ffb3c7)',name:'pink'},
+    {bg:'linear-gradient(180deg,#bfe6ff,#9dd6ff)',name:'blue'},
+    {bg:'linear-gradient(180deg,#c8f0cf,#a8e6b4)',name:'green'},
+    {bg:'linear-gradient(180deg,#e2d4ff,#cdb8ff)',name:'purple'}
+  ];
+  var notes=[], colorIdx=0;
+  try{notes=JSON.parse(localStorage.getItem(KEY)||'[]')||[];}catch(e){notes=[];}
+  var colorsEl=document.getElementById('colors');
+  COLORS.forEach(function(c,i){
+    var d=document.createElement('div');d.className='dot'+(i===0?' on':'');d.style.background=c.bg;d.title=c.name;
+    d.onclick=function(){colorIdx=i;Array.prototype.forEach.call(colorsEl.children,function(x,j){x.classList.toggle('on',j===i);});};
+    colorsEl.appendChild(d);
+  });
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(notes));}catch(e){}}
+  function fmt(ts){var d=new Date(ts);var p=function(n){return(n<10?'0':'')+n;};return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':'+p(d.getMinutes());}
+  function render(){
+    var wall=document.getElementById('wall');wall.innerHTML='';
+    document.getElementById('empty').style.display=notes.length?'none':'block';
+    notes.forEach(function(n){
+      var el=document.createElement('div');el.className='note';el.style.background=(COLORS[n.color]||COLORS[0]).bg;
+      var t=document.createElement('div');t.className='txt';t.textContent=n.text;t.contentEditable='true';t.spellcheck=false;
+      t.addEventListener('blur',function(){var v=t.textContent.trim();if(!v){notes=notes.filter(function(x){return x.id!==n.id;});}else{n.text=v;}save();render();});
+      var meta=document.createElement('div');meta.className='meta';
+      var tm=document.createElement('span');tm.textContent=fmt(n.ts);
+      var del=document.createElement('button');del.className='del';del.textContent='撕掉';
+      del.onclick=function(){notes=notes.filter(function(x){return x.id!==n.id;});save();render();};
+      meta.appendChild(tm);meta.appendChild(del);
+      el.appendChild(t);el.appendChild(meta);
+      wall.appendChild(el);
+    });
+  }
+  document.getElementById('form').onsubmit=function(e){
+    e.preventDefault();
+    var v=document.getElementById('inp').value.trim();
+    if(!v)return;
+    notes.unshift({id:Date.now()+'_'+Math.random().toString(36).slice(2,6),text:v,color:colorIdx,ts:Date.now()});
+    document.getElementById('inp').value='';
+    save();render();
+  };
+  render();
+})();
+</script>
+</body>
+</html>

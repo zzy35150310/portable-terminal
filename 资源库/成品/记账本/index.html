@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1410">
+<title>记账本</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{min-height:100vh;background:radial-gradient(700px 420px at 50% -8%,#12362a,#09120e 66%);color:#e7f3ec;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:26px 18px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:440px;margin:0 auto}
+  h1{font-size:20px;font-weight:600;display:flex;align-items:center;gap:9px}
+  .sub{font-size:12px;color:#7b9388;margin:6px 0 16px}
+  .total{padding:18px;border-radius:18px;background:linear-gradient(135deg,rgba(58,210,154,.18),rgba(34,168,124,.06));
+    border:1px solid rgba(58,210,154,.3);margin-bottom:16px}
+  .total .lb{font-size:11.5px;color:#8fb8a5}
+  .total .num{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:4px;color:#a9f0cf}
+  .total .num small{font-size:14px;font-weight:500;color:#7fbfa3;margin-right:4px}
+  form{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+  input,select{padding:12px 13px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);
+    color:#e7f3ec;font-size:14px;outline:none;font-family:inherit;width:100%}
+  input:focus,select:focus{border-color:rgba(58,210,154,.6)}
+  input::placeholder{color:#5c7268}
+  select option{background:#12221b;color:#e7f3ec}
+  form button{grid-column:1 / -1;border:0;padding:13px;border-radius:12px;font-family:inherit;font-size:14.5px;font-weight:600;cursor:pointer;color:#062a1c;
+    background:linear-gradient(135deg,#5be3b0,#2fc78f);box-shadow:0 6px 18px rgba(47,199,143,.3)}
+  form button:active{transform:scale(.97)}
+  .list{display:flex;flex-direction:column;gap:8px}
+  .row{display:flex;align-items:center;gap:11px;padding:11px 13px;border-radius:13px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);animation:pop .22s both}
+  @keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .ic{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-size:16px;background:rgba(58,210,154,.15);flex:0 0 auto}
+  .info{flex:1;min-width:0}
+  .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dt{font-size:11px;color:#7b9388;margin-top:2px}
+  .amt{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#ffd28a;white-space:nowrap}
+  .del{border:0;background:none;color:#5c7268;font-size:15px;cursor:pointer;padding:2px 4px}
+  .del:hover{color:#ff8a8a}
+  .empty{text-align:center;color:#5c7268;font-size:13px;padding:30px 0;line-height:1.9}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>💰 记账本</h1>
+  <div class="sub">记下每一笔花销，自动汇总；数据存在本机浏览器</div>
+  <div class="total"><div class="lb">总支出</div><div class="num"><small>¥</small><span id="total">0.00</span></div></div>
+  <form id="form">
+    <input id="amt" type="number" step="0.01" min="0.01" placeholder="金额（元）" inputmode="decimal">
+    <select id="cat"></select>
+    <input id="note" maxlength="40" placeholder="备注（选填，比如：午饭）" style="grid-column:1 / -1">
+    <button type="submit">记一笔</button>
+  </form>
+  <div class="list" id="list"></div>
+  <div class="empty" id="empty">还没有记账记录</div>
+</div>
+<script>
+(function(){
+  var KEY='ledger_v1';
+  var CATS=[['🍜','吃饭'],['🚌','交通'],['🛒','买东西'],['🎮','玩乐'],['📚','学习'],['🏠','生活'],['🎁','其他']];
+  var items=[];
+  try{items=JSON.parse(localStorage.getItem(KEY)||'[]')||[];}catch(e){items=[];}
+  var sel=document.getElementById('cat');
+  CATS.forEach(function(c,i){var o=document.createElement('option');o.value=i;o.textContent=c[0]+' '+c[1];sel.appendChild(o);});
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(items));}catch(e){}}
+  function fmt(ts){var d=new Date(ts);var p=function(n){return(n<10?'0':'')+n;};return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':'+p(d.getMinutes());}
+  function render(){
+    var list=document.getElementById('list');list.innerHTML='';
+    document.getElementById('empty').style.display=items.length?'none':'block';
+    var total=0;
+    items.forEach(function(it){
+      total+=it.amt;
+      var row=document.createElement('div');row.className='row';
+      var c=CATS[it.cat]||CATS[CATS.length-1];
+      var ic=document.createElement('div');ic.className='ic';ic.textContent=c[0];
+      var info=document.createElement('div');info.className='info';
+      var nm=document.createElement('div');nm.className='nm';nm.textContent=it.note||c[1];
+      var dt=document.createElement('div');dt.className='dt';dt.textContent=c[1]+' · '+fmt(it.ts);
+      info.appendChild(nm);info.appendChild(dt);
+      var amt=document.createElement('div');amt.className='amt';amt.textContent='-¥'+it.amt.toFixed(2);
+      var del=document.createElement('button');del.className='del';del.textContent='✕';
+      del.onclick=function(){items=items.filter(function(x){return x.id!==it.id;});save();render();};
+      row.appendChild(ic);row.appendChild(info);row.appendChild(amt);row.appendChild(del);
+      list.appendChild(row);
+    });
+    document.getElementById('total').textContent=total.toFixed(2);
+  }
+  document.getElementById('form').onsubmit=function(e){
+    e.preventDefault();
+    var a=parseFloat(document.getElementById('amt').value);
+    if(!(a>0))return;
+    items.unshift({id:Date.now()+'_'+Math.random().toString(36).slice(2,6),amt:Math.round(a*100)/100,cat:parseInt(sel.value,10)||0,
+      note:document.getElementById('note').value.trim(),ts:Date.now()});
+    document.getElementById('amt').value='';document.getElementById('note').value='';
+    save();render();
+  };
+  render();
+})();
+</script>
+</body>
+</html>

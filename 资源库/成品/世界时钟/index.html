@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0e1a">
+<title>世界时钟</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{min-height:100vh;background:radial-gradient(800px 460px at 50% -8%,#1c2b55,#090d18 66%);color:#eaf0fb;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:26px 18px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:760px;margin:0 auto}
+  h1{font-size:20px;font-weight:600;display:flex;align-items:center;gap:9px}
+  .sub{font-size:12px;color:#7d8aa6;margin:6px 0 6px}
+  .my{font-size:13px;color:#9fb6ff;margin-bottom:18px;font-variant-numeric:tabular-nums}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:11px}
+  .city{padding:14px 14px 13px;border-radius:16px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);transition:.18s}
+  .city.night{background:linear-gradient(180deg,rgba(30,40,80,.55),rgba(18,24,48,.35))}
+  .city .nm{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+  .city .tm{font-size:27px;font-weight:700;font-variant-numeric:tabular-nums;margin:8px 0 3px;letter-spacing:.5px;color:#dfe9ff}
+  .city .dt{font-size:11.5px;color:#7d8aa6}
+  .city .df{font-size:11px;color:#6c7a96;margin-top:4px}
+  .city.home{border-color:rgba(108,150,255,.55);box-shadow:0 0 0 3px rgba(108,150,255,.12)}
+  .tip{margin-top:16px;font-size:11px;color:#586684;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🌍 世界时钟</h1>
+  <div class="sub">同时看 12 个城市的时间，白天/黑夜自动换底色</div>
+  <div class="my" id="my"></div>
+  <div class="grid" id="grid"></div>
+  <div class="tip">按你设备所在的时区显示</div>
+</div>
+<script>
+(function(){
+  var CITIES=[
+    ['北京','Asia/Shanghai'],['东京','Asia/Tokyo'],['首尔','Asia/Seoul'],['新加坡','Asia/Singapore'],
+    ['迪拜','Asia/Dubai'],['莫斯科','Europe/Moscow'],['伦敦','Europe/London'],['巴黎','Europe/Paris'],
+    ['纽约','America/New_York'],['洛杉矶','America/Los_Angeles'],['悉尼','Australia/Sydney'],['奥克兰','Pacific/Auckland']
+  ];
+  var myTz='';try{myTz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
+  var cache={};
+  function parts(tz,ts){
+    var f=cache[tz];
+    if(!f){f=new Intl.DateTimeFormat('zh-CN',{timeZone:tz,hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short'});
+      cache[tz]=f;}
+    var o={};f.formatToParts(new Date(ts)).forEach(function(p){o[p.type]=p.value;});
+    if(o.hour==='24')o.hour='00';
+    return o;
+  }
+  var grid=document.getElementById('grid');
+  var els=CITIES.map(function(c){
+    var d=document.createElement('div');d.className='city'+(c[1]===myTz?' home':'');
+    var nm=document.createElement('div');nm.className='nm';
+    var tm=document.createElement('div');tm.className='tm';
+    var dt=document.createElement('div');dt.className='dt';
+    var df=document.createElement('div');df.className='df';
+    d.appendChild(nm);d.appendChild(tm);d.appendChild(dt);d.appendChild(df);
+    grid.appendChild(d);
+    return {c:c,nm:nm,tm:tm,dt:dt,df:df,d:d};
+  });
+  function tick(){
+    var now=new Date();var ts=now.getTime();
+    var mp=parts(myTz||'Asia/Shanghai',ts);
+    document.getElementById('my').textContent='你的时间：'+(mp.year+'-'+mp.month+'-'+mp.day+' '+mp.hour+':'+mp.minute+':'+mp.second)+'（'+myTz+'）';
+    els.forEach(function(e){
+      var p=parts(e.c[1],ts);
+      var h=parseInt(p.hour,10);
+      var night=(h<6||h>=18);
+      e.nm.textContent=(night?'🌙 ':'☀️ ')+e.c[0];
+      e.tm.textContent=p.hour+':'+p.minute+':'+p.second;
+      e.dt.textContent=p.month+'/'+p.day+' '+p.weekday.replace('周','星期');
+      var diff=h-parseInt(mp.hour,10);if(diff>12)diff-=24;if(diff<-12)diff+=24;
+      e.df.textContent=e.c[1]===myTz?'你的时区':(diff===0?'和本地同一时间':(diff>0?'比本地快 '+diff+' 小时':'比本地慢 '+(-diff)+' 小时'));
+      e.d.className='city'+(night?' night':'')+(e.c[1]===myTz?' home':'');
+    });
+  }
+  tick();setInterval(tick,500);
+})();
+</script>
+</body>
+</html>

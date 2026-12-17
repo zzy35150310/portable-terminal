@@ -1,0 +1,1252 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+便携终端系统 · 本地服务器 + 免费公网隧道
+只用 Python 标准库（3.8+），不需要安装任何东西
+
+  · /_chat/...   多人密码聊天室（密码在 配置.json 里改，默认 35）
+  · /_pv/...     私密双向聊天（主人端在终端，访客端在网页，相互时间校验码）
+  · 其余路径     发布当前站点（纯前端静态文件；带 后端命令.txt 时自动代理到后端）
+"""
+
+import os
+import sys
+import json
+import time
+import uuid
+import socket
+import shutil
+import threading
+import subprocess
+import webbrowser
+import urllib.parse
+import mimetypes
+import re
+import http.client
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import 时钟
+import 私密
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE, "聊天数据")
+FILE_DIR = os.path.join(DATA_DIR, "文件")
+PV_FILE_DIR = os.path.join(DATA_DIR, "私密文件")
+MSG_FILE = os.path.join(DATA_DIR, "消息.jsonl")
+CONFIG_FILE = os.path.join(BASE, "配置.json")
+
+APP_DIR = os.path.join(BASE, "应用")
+CHAT_SITE = os.path.join(APP_DIR, "密码聊天室")
+PV_SITE = os.path.join(APP_DIR, "私密聊天")
+MY_SITES_DIR = os.path.join(BASE, "我的网站")
+LIB_DIR = os.path.join(BASE, "资源库", "成品")
+
+MAX_UPLOAD = 300 * 1024 * 1024      # 单个文件最大 300MB
+MAX_TEXT_LEN = 4000
+MAX_HISTORY = 800
+TOKEN_TTL = 7 * 24 * 3600
+
+DEFAULT_CONFIG = {"timezone": "Asia/Shanghai", "nickname": "主人", "chat_password": "35"}
+
+C = {"g": "\033[32m", "y": "\033[33m", "c": "\033[36m", "r": "\033[31m",
+     "b": "\033[1m", "d": "\033[2m", "0": "\033[0m"}
+
+
+def color(s, k):
+    return C.get(k, "") + str(s) + C["0"]
+
+
+# ----------------------------------------------------------------------------
+# 配置
+# ----------------------------------------------------------------------------
+CONFIG = dict(DEFAULT_CONFIG)
+
+
+def load_config():
+    global CONFIG
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        if os.path.isfile(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                cfg.update(data)
+    except Exception:
+        pass
+    CONFIG = cfg
+    return cfg
+
+
+def save_config(**kw):
+    global CONFIG
+    CONFIG.update(kw)
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(CONFIG, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return CONFIG
+
+
+def chat_password():
+    return str(CONFIG.get("chat_password") or "35")
+
+
+load_config()
+
+for _d in (DATA_DIR, FILE_DIR, PV_FILE_DIR):
+    if not os.path.isdir(_d):
+        try:
+            os.makedirs(_d)
+        except Exception:
+            pass
+
+
+# ----------------------------------------------------------------------------
+# 当前发布站点状态（可运行时切换）
+# ----------------------------------------------------------------------------
+SITE_STATE = {"dir": CHAT_SITE, "backend_port": None, "backend_proc": None, "backend_dir": None}
+SITE_LOCK = threading.RLock()
+
+
+def port_open(p, host="127.0.0.1"):
+    s = socket.socket()
+    s.settimeout(0.6)
+    try:
+        s.connect((host, int(p)))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def read_backend_info(site_dir):
+    """读取 后端命令.txt / 端口.txt -> (cmd, port) 或 (None, None)"""
+    bf = os.path.join(site_dir, "后端命令.txt")
+    if not os.path.isfile(bf):
+        return None, None
+    try:
+        with open(bf, "r", encoding="utf-8") as f:
+            lines = [x.strip() for x in f.read().splitlines() if x.strip()]
+    except Exception:
+        return None, None
+    if not lines:
+        return None, None
+    cmd = lines[0]
+    port = 3000
+    pf = os.path.join(site_dir, "端口.txt")
+    if os.path.isfile(pf):
+        try:
+            with open(pf, "r", encoding="utf-8") as f:
+                port = int(f.read().strip() or "3000")
+        except Exception:
+            pass
+    elif len(lines) > 1 and lines[1].isdigit():
+        port = int(lines[1])
+    return cmd, port
+
+
+def set_site(site_dir, say=None, backend_timeout=20):
+    """
+    切换当前发布的站点目录；若目录内有「后端命令.txt」则启动后端并让服务器反向代理过去。
+    返回 (ok, 说明文字)
+    """
+    say = say or (lambda s: None)
+    site_dir = os.path.abspath(site_dir)
+    if not os.path.isdir(site_dir):
+        return False, "目录不存在：%s" % site_dir
+
+    with SITE_LOCK:
+        old_proc = SITE_STATE.get("backend_proc")
+        old_dir = SITE_STATE.get("backend_dir")
+        cmd, bport = read_backend_info(site_dir)
+
+        # 同一个目录且后端还活着 -> 直接复用
+        if old_proc is not None and old_proc.poll() is None and old_dir == site_dir and cmd:
+            SITE_STATE["dir"] = site_dir
+            if port_open(SITE_STATE.get("backend_port") or 0):
+                return True, "继续使用已运行的后端"
+
+        # 停掉旧后端
+        if old_proc is not None and old_proc.poll() is None:
+            try:
+                old_proc.terminate()
+            except Exception:
+                pass
+        SITE_STATE.update({"dir": site_dir, "backend_port": None, "backend_proc": None, "backend_dir": None})
+
+        if not cmd:
+            return True, "静态站点（内置服务器直接提供）"
+
+        if port_open(bport):
+            return True, "端口 %d 已被别的程序占用，后端没法监听；请改目录里的 端口.txt 换一个端口（先由内置服务器提供页面）" % bport
+        say("启动后端：%s" % cmd)
+        try:
+            proc = subprocess.Popen(cmd, shell=True, cwd=site_dir,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            return True, "后端启动失败（%s），先用内置服务器提供页面" % e
+
+        t0 = time.time()
+        while time.time() - t0 < backend_timeout:
+            if proc.poll() is not None:
+                break
+            if port_open(bport):
+                SITE_STATE.update({"backend_port": bport, "backend_proc": proc, "backend_dir": site_dir})
+                return True, "后端已就绪（端口 %d，已自动反向代理）" % bport
+            time.sleep(0.4)
+        if proc.poll() is not None:
+            return True, "后端启动后马上退出了（命令：%s），先用内置服务器提供页面；可在终端手动跑这条命令看报错" % cmd
+        return True, "后端没在 %d 秒内起来，先用内置服务器提供页面" % backend_timeout
+
+
+def stop_backend():
+    with SITE_LOCK:
+        proc = SITE_STATE.get("backend_proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        SITE_STATE.update({"backend_port": None, "backend_proc": None, "backend_dir": None})
+
+
+def current_site():
+    with SITE_LOCK:
+        return SITE_STATE.get("dir")
+
+
+# ----------------------------------------------------------------------------
+# 多人聊天室存储
+# ----------------------------------------------------------------------------
+class Store(object):
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.msgs = []
+        self.next_id = 1
+        self._load()
+
+    def _load(self):
+        if not os.path.exists(MSG_FILE):
+            return
+        try:
+            with open(MSG_FILE, "r", encoding="utf-8") as f:
+                for raw in f:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        m = json.loads(raw)
+                        int(m["id"])
+                    except Exception:
+                        continue
+                    self.msgs.append(m)
+                    self.next_id = max(self.next_id, int(m["id"]) + 1)
+            if len(self.msgs) > MAX_HISTORY:
+                self.msgs = self.msgs[-MAX_HISTORY:]
+        except Exception as e:
+            print(color("[警告] 历史消息读取失败：%s" % e, "y"))
+
+    def add(self, msg):
+        with self.cond:
+            msg["id"] = self.next_id
+            self.next_id += 1
+            msg["ts"] = time.time()
+            self.msgs.append(msg)
+            if len(self.msgs) > MAX_HISTORY:
+                del self.msgs[:200]
+            try:
+                with open(MSG_FILE, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            except Exception as e:
+                print(color("[警告] 消息写入失败：%s" % e, "y"))
+            self.cond.notify_all()
+            return msg
+
+    def wait_since(self, since, timeout):
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                if since <= 0:
+                    return self.msgs[-120:]
+                new = [m for m in self.msgs if int(m["id"]) > since]
+                if new:
+                    return new
+                left = deadline - time.time()
+                if left <= 0:
+                    return []
+                self.cond.wait(min(left, 1.0))
+
+
+STORE = Store()
+TOKENS = {}
+TOKENS_LOCK = threading.Lock()
+LOGIN_TRIES = {}
+TRIES_LOCK = threading.Lock()
+
+
+def touch_token(token, name=None):
+    now = time.time()
+    with TOKENS_LOCK:
+        info = TOKENS.get(token)
+        if not info:
+            return None
+        info["last"] = now
+        if name:
+            info["name"] = name
+        return info
+
+
+def online_count():
+    now = time.time()
+    names = set()
+    with TOKENS_LOCK:
+        for t, info in TOKENS.items():
+            if now - info.get("last", 0) < 50:
+                names.add(info.get("name") or ("访客" + t[:4]))
+    return max(1, len(names))
+
+
+MIMES = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+    ".ico": "image/x-icon", ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".pdf": "application/pdf",
+    ".woff2": "font/woff2",
+}
+
+
+def guess_mime(path):
+    ext = os.path.splitext(path)[1].lower()
+    return MIMES.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
+def clean_name(v):
+    s = str(v or "").strip()
+    s = re.sub(r"[\r\n\t]", " ", s)
+    s = s[:12].strip()
+    return s or "匿名访客"
+
+
+def safe_filename(name):
+    name = os.path.basename(str(name or "file").replace("\\", "/")).strip() or "file"
+    name = name[:120]
+    return re.sub(r"[^\w\u4e00-\u9fa5.\-()\[\] ]", "_", name) or "file"
+
+
+def escape_html(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def safe_remove(p):
+    try:
+        if os.path.exists(p):
+            os.remove(p)
+    except Exception:
+        pass
+
+
+# ----------------------------------------------------------------------------
+# 私密聊天的文件 / 消息辅助（终端主持端也用这些函数）
+# ----------------------------------------------------------------------------
+def pv_save_upload(read_fn, size, raw_name):
+    """把上传流写到 私密文件/ -> (stored, ok, err)"""
+    fid = uuid.uuid4().hex[:16]
+    fn = safe_filename(raw_name)
+    stored = "%s__%s" % (fid, fn)
+    dest = os.path.join(PV_FILE_DIR, stored)
+    got = 0
+    try:
+        with open(dest, "wb") as f:
+            while got < size:
+                part = read_fn(min(262144, size - got))
+                if not part:
+                    break
+                f.write(part)
+                got += len(part)
+    except Exception:
+        safe_remove(dest)
+        return None, False, "保存失败"
+    if got != size:
+        safe_remove(dest)
+        return None, False, "上传中断，请重试"
+    return stored, True, None
+
+
+def pv_store_local_file(local_path):
+    """主人从终端发文件：复制到 私密文件/ -> (stored, orig_name, size, mime)"""
+    local_path = os.path.expanduser(local_path.strip().strip('"').strip("'"))
+    if not os.path.isfile(local_path):
+        raise FileNotFoundError(local_path)
+    orig = os.path.basename(local_path)
+    stored = "%s__%s" % (uuid.uuid4().hex[:16], safe_filename(orig))
+    dest = os.path.join(PV_FILE_DIR, stored)
+    shutil.copyfile(local_path, dest)
+    return stored, orig, os.path.getsize(dest), guess_mime(orig)
+
+
+def pv_file_url(room, stored, role):
+    tok = ("h=" + room.host_token) if role == "host" else ("t=" + (room.guest_token or ""))
+    return "/_pv/files/%s?r=%s&%s" % (urllib.parse.quote(stored), room.id, tok)
+
+
+def pv_host_send_text(room, text):
+    text = str(text or "").strip()
+    if not text:
+        return None
+    msg = {"type": "text", "role": "host", "name": room.host_name, "text": text[:MAX_TEXT_LEN]}
+    return room.add_msg(msg)
+
+
+def pv_host_send_file(room, local_path):
+    stored, orig, size, mime = pv_store_local_file(local_path)
+    msg = {"type": "file", "role": "host", "name": room.host_name,
+           "file": {"id": stored, "name": orig, "size": size, "mime": mime,
+                    "url": pv_file_url(room, stored, "host")}}
+    return room.add_msg(msg)
+
+
+def pv_room_role(room, guest_token, host_token):
+    if not room:
+        return None
+    if host_token and room.host_token and host_token == room.host_token:
+        return "host"
+    if guest_token and room.guest_token and guest_token == room.guest_token:
+        return "guest"
+    return None
+
+
+def pv_guest_send_text(room, text):
+    text = str(text or "").strip()
+    if not text:
+        return None
+    msg = {"type": "text", "role": "guest", "name": room.guest_name, "text": text[:MAX_TEXT_LEN]}
+    return room.add_msg(msg)
+
+
+def pv_guest_send_file(room, stored, orig, size, mime):
+    msg = {"type": "file", "role": "guest", "name": room.guest_name,
+           "file": {"id": stored, "name": orig, "size": size, "mime": mime,
+                    "url": pv_file_url(room, stored, "guest")}}
+    return room.add_msg(msg)
+
+
+def pv_orig_name(stored):
+    return stored.split("__", 1)[1] if "__" in stored else stored
+
+
+# ----------------------------------------------------------------------------
+# HTTP 处理
+# ----------------------------------------------------------------------------
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "PortableTerminal/2.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---------- 基础工具 ----------
+    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+
+    def _qs(self):
+        return urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+
+    def _body(self, limit=2 * 1024 * 1024):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            return b""
+        n = min(n, limit)
+        chunks = []
+        got = 0
+        while got < n:
+            part = self.rfile.read(min(65536, n - got))
+            if not part:
+                break
+            chunks.append(part)
+            got += len(part)
+        return b"".join(chunks)
+
+    def _json_body(self, limit=2 * 1024 * 1024):
+        try:
+            return json.loads(self._body(limit).decode("utf-8") or "{}")
+        except Exception:
+            return {}
+
+    def _send_file(self, full, orig):
+        size = os.path.getsize(full)
+        ctype = MIMES.get(os.path.splitext(orig)[1].lower()) or mimetypes.guess_type(orig)[0] or "application/octet-stream"
+        inline = ctype.startswith(("image/", "video/", "audio/")) or ctype == "application/pdf"
+        disp = "inline" if inline else "attachment"
+
+        start, end = 0, size - 1
+        code = 200
+        m = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+        if m and size > 0:
+            if m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+            elif m.group(2):
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                return self._send(416, "范围无效", headers={"Content-Range": "bytes */%d" % size})
+            code = 206
+
+        length = end - start + 1
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Disposition",
+                             "%s; filename*=UTF-8''%s" % (disp, urllib.parse.quote(orig)))
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            with open(full, "rb") as f:
+                f.seek(start)
+                left = length
+                while left > 0:
+                    part = f.read(min(262144, left))
+                    if not part:
+                        break
+                    self.wfile.write(part)
+                    left -= len(part)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
+    def _proxy(self, method):
+        """当前站点有后端时，把非内置接口的请求转发给后端"""
+        port = SITE_STATE.get("backend_port")
+        if not port:
+            return False
+        headers = {}
+        for k, v in self.headers.items():
+            if k.lower() in ("host", "connection", "proxy-connection", "keep-alive",
+                             "transfer-encoding", "upgrade", "content-length"):
+                continue
+            headers[k] = v
+        headers["Host"] = "127.0.0.1:%d" % port
+        headers["X-Forwarded-For"] = self.client_address[0]
+        headers["X-Forwarded-Proto"] = "https"
+        headers["X-Forwarded-Host"] = self.headers.get("Host", "")
+        body = None
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            body = self._body(limit=MAX_UPLOAD + 1024)
+            if body:
+                headers["Content-Length"] = str(len(body))
+        conn = None
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=90)
+            conn.request(method, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() in ("transfer-encoding", "connection", "content-length", "keep-alive"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if method != "HEAD" and data:
+                self.wfile.write(data)
+        except Exception as e:
+            self._send(502, "后端服务没有响应：%s" % e, "text/plain; charset=utf-8")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return True
+
+    def _token(self):
+        t = self.headers.get("X-Token")
+        if not t:
+            t = (self._qs().get("t") or [""])[0]
+        return t or ""
+
+    def _authed(self):
+        t = self._token()
+        if not t:
+            return False
+        with TOKENS_LOCK:
+            info = TOKENS.get(t)
+            if info and info["exp"] > time.time():
+                return True
+            TOKENS.pop(t, None)
+        return False
+
+    # ---------- 请求入口 ----------
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/_pv" or path == "/_pv/":
+            return self.pv_page()
+        if path.startswith("/_pv/"):
+            return self.handle_pv("GET", path[len("/_pv/"):])
+        if path.startswith("/_chat/files/"):
+            return self.api_download(path[len("/_chat/files/"):])
+        if path.startswith("/_chat/api/"):
+            name = path[len("/_chat/api/"):].strip("/")
+            if name in ("messages", "history"):
+                return self.api_messages()
+            if name == "me":
+                return self.api_me()
+            return self._json(404, {"ok": False, "error": "接口不存在"})
+        if self._proxy("GET"):
+            return
+        return self.serve_static(path)
+
+    def do_HEAD(self):
+        path = urllib.parse.urlparse(self.path).path
+        if not path.startswith("/_pv/") and not path.startswith("/_chat/") and self._proxy("HEAD"):
+            return
+        return self.serve_static(path)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/_pv/"):
+            return self.handle_pv("POST", path[len("/_pv/"):])
+        if path == "/_chat/api/login":
+            return self.api_login()
+        if path == "/_chat/api/send":
+            return self.api_send()
+        if path == "/_chat/api/upload":
+            return self.api_upload()
+        if path == "/_chat/api/logout":
+            t = self._token()
+            with TOKENS_LOCK:
+                TOKENS.pop(t, None)
+            return self._json(200, {"ok": True})
+        if self._proxy("POST"):
+            return
+        return self._json(404, {"ok": False, "error": "接口不存在"})
+
+    def do_PUT(self):
+        if not self._proxy("PUT"):
+            self._json(404, {"ok": False})
+
+    def do_PATCH(self):
+        if not self._proxy("PATCH"):
+            self._json(404, {"ok": False})
+
+    def do_DELETE(self):
+        if not self._proxy("DELETE"):
+            self._json(404, {"ok": False})
+
+    # ---------- 多人聊天接口（原功能） ----------
+    def api_login(self):
+        data = self._json_body()
+        pw = str(data.get("password", "")).strip()
+
+        ip = self.client_address[0]
+        now = time.time()
+        with TRIES_LOCK:
+            arr = [t for t in LOGIN_TRIES.get(ip, []) if now - t < 60]
+            LOGIN_TRIES[ip] = arr
+            if len(arr) >= 20:
+                return self._json(429, {"ok": False, "error": "尝试太频繁，等一分钟再来"})
+            arr.append(now)
+
+        if pw != chat_password():
+            time.sleep(0.35)
+            return self._json(403, {"ok": False, "error": "密码不对"})
+
+        token = uuid.uuid4().hex
+        with TOKENS_LOCK:
+            TOKENS[token] = {"exp": now + TOKEN_TTL, "last": now, "name": ""}
+        return self._json(200, {"ok": True, "token": token})
+
+    def api_me(self):
+        if not self._authed():
+            return self._json(401, {"ok": False, "error": "未登录"})
+        return self._json(200, {"ok": True, "online": online_count()})
+
+    def api_messages(self):
+        if not self._authed():
+            return self._json(401, {"ok": False, "error": "请先登录"})
+        qs = self._qs()
+        try:
+            since = int((qs.get("since") or ["0"])[0])
+        except ValueError:
+            since = 0
+        try:
+            wait = float((qs.get("wait") or ["20"])[0])
+        except ValueError:
+            wait = 20.0
+        wait = max(0.0, min(wait, 25.0))
+        msgs = STORE.wait_since(since, wait)
+        touch_token(self._token())
+        self._json(200, {"ok": True, "msgs": msgs, "online": online_count()})
+
+    def api_send(self):
+        if not self._authed():
+            return self._json(401, {"ok": False, "error": "请先登录"})
+        data = self._json_body()
+        name = clean_name(data.get("name"))
+        touch_token(self._token(), name)
+
+        typ = data.get("type")
+        if typ == "file":
+            f = data.get("file") or {}
+            fid = os.path.basename(str(f.get("id") or ""))
+            if not fid or not os.path.isfile(os.path.join(FILE_DIR, fid)):
+                return self._json(400, {"ok": False, "error": "文件不存在，请重新上传"})
+            msg = {
+                "type": "file",
+                "name": name,
+                "file": {
+                    "id": fid,
+                    "name": str(f.get("name") or "文件")[:120],
+                    "size": int(f.get("size") or 0),
+                    "mime": str(f.get("mime") or "application/octet-stream"),
+                    "url": "/_chat/files/%s?t=%s" % (urllib.parse.quote(fid), self._token()),
+                },
+            }
+        else:
+            text = str(data.get("text") or "").strip()
+            if not text:
+                return self._json(400, {"ok": False, "error": "内容为空"})
+            msg = {"type": "text", "name": name, "text": text[:MAX_TEXT_LEN]}
+
+        return self._json(200, {"ok": True, "msg": STORE.add(msg)})
+
+    def api_upload(self):
+        if not self._authed():
+            return self._json(401, {"ok": False, "error": "请先登录"})
+        qs = self._qs()
+        raw_name = (qs.get("name") or ["file"])[0]
+        raw_name = os.path.basename(raw_name.replace("\\", "/")).strip() or "file"
+        raw_name = raw_name[:120]
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = 0
+        if size <= 0:
+            return self._json(400, {"ok": False, "error": "空文件"})
+        if size > MAX_UPLOAD:
+            return self._json(413, {"ok": False, "error": "文件太大（上限 300MB）"})
+
+        fid = uuid.uuid4().hex[:16]
+        safe = safe_filename(raw_name)
+        dest = os.path.join(FILE_DIR, "%s__%s" % (fid, safe))
+        got = 0
+        try:
+            with open(dest, "wb") as f:
+                while got < size:
+                    part = self.rfile.read(min(262144, size - got))
+                    if not part:
+                        break
+                    f.write(part)
+                    got += len(part)
+        except (BrokenPipeError, ConnectionResetError):
+            safe_remove(dest)
+            return
+        except Exception as e:
+            safe_remove(dest)
+            return self._json(500, {"ok": False, "error": "保存失败：%s" % e})
+        if got != size:
+            safe_remove(dest)
+            return self._json(400, {"ok": False, "error": "上传中断，请重试"})
+
+        mime = mimetypes.guess_type(raw_name)[0] or "application/octet-stream"
+        self._json(200, {
+            "ok": True,
+            "file": {
+                "id": os.path.basename(dest), "name": raw_name, "size": got, "mime": mime,
+                "url": "/_chat/files/%s?t=%s" % (urllib.parse.quote(os.path.basename(dest)), self._token()),
+            },
+        })
+
+    def api_download(self, rest):
+        if not self._authed():
+            return self._send(401, "请先登录后再下载文件", "text/plain; charset=utf-8")
+        fid = os.path.basename(urllib.parse.unquote(rest))
+        root = os.path.realpath(FILE_DIR)
+        full = os.path.realpath(os.path.join(root, fid))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full):
+            return self._send(404, "文件不存在或已被删除", "text/plain; charset=utf-8")
+        orig = pv_orig_name(fid)
+        self._send_file(full, orig)
+
+    # ---------- 私密双向聊天 ----------
+    def pv_page(self):
+        p = os.path.join(PV_SITE, "index.html")
+        if not os.path.isfile(p):
+            return self._send(404, "私密聊天页面缺失", "text/plain; charset=utf-8")
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except Exception as e:
+            return self._send(500, str(e))
+        self._send(200, data, "text/html; charset=utf-8")
+
+    def _pv_tokens(self, qs=None, data=None):
+        qs = qs or {}
+        data = data or {}
+
+        def pick(key):
+            v = data.get(key)
+            if not v:
+                arr = qs.get(key)
+                v = arr[0] if isinstance(arr, list) and arr else (arr or "")
+            return str(v or "")
+
+        gt = self.headers.get("X-Pv-Guest") or pick("t")
+        ht = self.headers.get("X-Pv-Host") or pick("h")
+        return gt, ht
+
+    def _pv_auth(self, room, qs=None, data=None):
+        gt, ht = self._pv_tokens(qs, data)
+        return pv_room_role(room, gt, ht)
+
+    def handle_pv(self, method, rest):
+        name = rest.strip("/")
+
+        if method == "GET" and name.startswith("files/"):
+            return self.pv_download(rest[len("files/"):])
+
+        if method == "GET" and name == "api/state":
+            qs = self._qs()
+            room = 私密.get_room((qs.get("r") or [""])[0])
+            if not room:
+                return self._json(404, {"ok": False, "status": "gone", "error": "房间不存在或已过期"})
+            role = self._pv_auth(room, qs=qs)
+            if role:
+                room.touch(role)
+            return self._json(200, room.snapshot(role))
+
+        if method == "GET" and name == "api/messages":
+            qs = self._qs()
+            room = 私密.get_room((qs.get("r") or [""])[0])
+            if not room:
+                return self._json(404, {"ok": False, "status": "gone", "error": "房间不存在或已过期"})
+            role = self._pv_auth(room, qs=qs)
+            if not role:
+                return self._json(401, {"ok": False, "error": "未通过校验"})
+            room.touch(role)
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            try:
+                wait = float((qs.get("wait") or ["20"])[0])
+            except ValueError:
+                wait = 20.0
+            wait = max(0.0, min(wait, 25.0))
+            msgs, status = room.wait_msgs(since, wait)
+            room.touch(role)
+            return self._json(200, {
+                "ok": True, "msgs": msgs, "status": status,
+                "other_online": room.other_online(role),
+                "server_now": time.time(), "code_left": 时钟.code_left(),
+            })
+
+        if method == "POST" and name == "api/join":
+            data = self._json_body()
+            room = 私密.get_room(str(data.get("r") or ""))
+            if not room:
+                return self._json(404, {"ok": False, "error": "房间不存在或已过期"})
+            ok, res = room.join(data.get("code"), data.get("tz"), data.get("name"))
+            if not ok:
+                return self._json(403, {"ok": False, "error": res})
+            return self._json(200, {"ok": True, "token": res, "state": room.snapshot("guest")})
+
+        if method == "POST" and name == "api/host_confirm":
+            data = self._json_body()
+            room = 私密.get_room(str(data.get("r") or ""))
+            if not room:
+                return self._json(404, {"ok": False, "error": "房间不存在"})
+            role = self._pv_auth(room, data=data)
+            if role != "host":
+                return self._json(401, {"ok": False, "error": "只有主人可以确认"})
+            ok, res = room.host_confirm(data.get("code"))
+            if not ok:
+                return self._json(403, {"ok": False, "error": res})
+            return self._json(200, {"ok": True, "state": room.snapshot("host")})
+
+        if method == "POST" and name == "api/send":
+            data = self._json_body()
+            room = 私密.get_room(str(data.get("r") or ""))
+            if not room:
+                return self._json(404, {"ok": False, "error": "房间不存在"})
+            role = self._pv_auth(room, data=data)
+            if not role:
+                return self._json(401, {"ok": False, "error": "未通过校验"})
+            room.touch(role)
+            if room.status != "active":
+                return self._json(403, {"ok": False, "error": "双方还没完成校验"})
+            if data.get("type") == "file":
+                f = data.get("file") or {}
+                stored = os.path.basename(str(f.get("id") or ""))
+                root = os.path.realpath(PV_FILE_DIR)
+                full = os.path.realpath(os.path.join(root, stored))
+                if not stored or not full.startswith(root + os.sep) or not os.path.isfile(full):
+                    return self._json(400, {"ok": False, "error": "文件不存在，请重新上传"})
+                size = os.path.getsize(full)
+                mime = str(f.get("mime") or guess_mime(stored))
+                nm = str(f.get("name") or pv_orig_name(stored))[:120]
+                if role == "guest":
+                    msg = pv_guest_send_file(room, stored, nm, size, mime)
+                else:
+                    msg = room.add_msg({"type": "file", "role": "host", "name": room.host_name,
+                                        "file": {"id": stored, "name": nm, "size": size, "mime": mime,
+                                                 "url": pv_file_url(room, stored, "host")}})
+                return self._json(200, {"ok": True, "msg": msg})
+            text = str(data.get("text") or "").strip()
+            if not text:
+                return self._json(400, {"ok": False, "error": "内容为空"})
+            if role == "guest":
+                msg = pv_guest_send_text(room, text)
+            else:
+                msg = pv_host_send_text(room, text)
+            return self._json(200, {"ok": True, "msg": msg})
+
+        if method == "POST" and name == "api/upload":
+            qs = self._qs()
+            room = 私密.get_room((qs.get("r") or [""])[0])
+            if not room:
+                return self._json(404, {"ok": False, "error": "房间不存在"})
+            role = self._pv_auth(room, qs=qs)
+            if role != "guest":
+                return self._json(401, {"ok": False, "error": "未通过校验"})
+            room.touch("guest")
+            raw_name = (qs.get("name") or ["file"])[0]
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = 0
+            if size <= 0:
+                return self._json(400, {"ok": False, "error": "空文件"})
+            if size > MAX_UPLOAD:
+                return self._json(413, {"ok": False, "error": "文件太大（上限 300MB）"})
+            stored, ok, err = pv_save_upload(self.rfile.read, size, raw_name)
+            if not ok:
+                return self._json(500, {"ok": False, "error": err})
+            safe = pv_orig_name(stored)
+            return self._json(200, {"ok": True, "file": {
+                "id": stored, "name": safe, "size": size, "mime": guess_mime(safe)}})
+
+        if method == "POST" and name == "api/close":
+            data = self._json_body()
+            room = 私密.get_room(str(data.get("r") or ""))
+            if not room:
+                return self._json(404, {"ok": False, "error": "房间不存在"})
+            if self._pv_auth(room, data=data) == "host":
+                room.close()
+            return self._json(200, {"ok": True})
+
+        return self._json(404, {"ok": False, "error": "接口不存在"})
+
+    def pv_download(self, rest):
+        qs = self._qs()
+        room = 私密.get_room((qs.get("r") or [""])[0])
+        if not room:
+            return self._send(404, "房间不存在或已过期", "text/plain; charset=utf-8")
+        role = self._pv_auth(room, qs=qs)
+        if not role:
+            return self._send(401, "未通过校验，不能下载", "text/plain; charset=utf-8")
+        room.touch(role)
+        stored = os.path.basename(urllib.parse.unquote(rest))
+        root = os.path.realpath(PV_FILE_DIR)
+        full = os.path.realpath(os.path.join(root, stored))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full):
+            return self._send(404, "文件不存在或已被删除", "text/plain; charset=utf-8")
+        self._send_file(full, pv_orig_name(stored))
+
+    # ---------- 静态文件 ----------
+    def serve_static(self, path):
+        root_dir = current_site()
+        rel = urllib.parse.unquote(path).lstrip("/")
+        if not rel:
+            rel = "index.html"
+        root = os.path.realpath(root_dir)
+        full = os.path.realpath(os.path.join(root, rel))
+        if not (full == root or full.startswith(root + os.sep)):
+            return self._send(403, "禁止访问", "text/plain; charset=utf-8")
+
+        if os.path.isdir(full):
+            idx = os.path.join(full, "index.html")
+            if os.path.isfile(idx):
+                full = idx
+            else:
+                rows = []
+                for n in sorted(os.listdir(full)):
+                    if n.startswith("."):
+                        continue
+                    rows.append('<li><a href="%s">%s</a></li>' % (urllib.parse.quote(n), escape_html(n)))
+                html = ("<!doctype html><meta charset='utf-8'><title>目录</title>"
+                        "<body style='font-family:-apple-system;padding:32px;background:#0d1017;color:#e8ecf4'>"
+                        "<h2>%s</h2><ul>%s</ul></body>" % (escape_html(rel), "".join(rows)))
+                return self._send(200, html, "text/html; charset=utf-8")
+
+        if not os.path.isfile(full):
+            return self._send(404,
+                              "<!doctype html><meta charset='utf-8'><body style='font-family:-apple-system;"
+                              "padding:40px;background:#0d1017;color:#e8ecf4'><h2>404</h2>"
+                              "<p>找不到：%s</p><p><a style='color:#4f8cff' href='/'>返回首页</a></p>"
+                              % escape_html(rel),
+                              "text/html; charset=utf-8")
+
+        try:
+            if os.path.getsize(full) > 80 * 1024 * 1024:
+                return self._send(413, "文件过大", "text/plain; charset=utf-8")
+            with open(full, "rb") as f:
+                data = f.read()
+        except Exception as e:
+            return self._send(500, "读取失败：%s" % e, "text/plain; charset=utf-8")
+        return self._send(200, data, guess_mime(full))
+
+
+# ----------------------------------------------------------------------------
+# 本地服务器
+# ----------------------------------------------------------------------------
+def pick_port(start=8765):
+    for p in range(start, start + 300):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", p))
+            return p
+        except OSError:
+            continue
+        finally:
+            s.close()
+    return 8765
+
+
+class LocalServer(object):
+    def __init__(self):
+        self.httpd = None
+        self.port = None
+        self.thread = None
+
+    def start(self, port_start=8765):
+        if self.httpd:
+            return self.port
+        port = pick_port(port_start)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self.port
+
+    def local_url(self):
+        return "http://127.0.0.1:%d" % self.port
+
+
+# ----------------------------------------------------------------------------
+# 免费公网隧道
+# ----------------------------------------------------------------------------
+CF_URL = re.compile(r"https://[A-Za-z0-9-]+\.trycloudflare\.com")
+LHR_URL = re.compile(r"https://[A-Za-z0-9-]+\.(?:app\.)?(?:lhr\.life|localhost\.run)")
+
+
+def find_cloudflared():
+    p = shutil.which("cloudflared")
+    if p:
+        return p
+    for c in ("/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared",
+              "/usr/bin/cloudflared", os.path.expanduser("~/bin/cloudflared")):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def start_cloudflared(port, say, timeout=25):
+    exe = find_cloudflared()
+    if not exe:
+        return None
+    say("正在向 Cloudflare 申请免费公网地址…")
+    try:
+        proc = subprocess.Popen(
+            [exe, "tunnel", "--url", "http://127.0.0.1:%d" % port,
+             "--no-autoupdate", "--protocol", "http2"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    except Exception:
+        return None
+
+    got = {}
+
+    def reader():
+        try:
+            for ln in proc.stdout:
+                m = CF_URL.search(ln)
+                if m and "url" not in got:
+                    got["url"] = m.group(0)
+        except Exception:
+            pass
+
+    threading.Thread(target=reader, daemon=True).start()
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if "url" in got:
+            return {"url": got["url"], "proc": proc, "kind": "cloudflare"}
+        if proc.poll() is not None:
+            break
+        time.sleep(0.3)
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    say("Cloudflare 通道被限流，自动切换备用通道…")
+    return None
+
+
+def start_localhost_run(port, say, timeout=45):
+    say("正在通过 localhost.run 申请免费公网地址…")
+    cmd = ["ssh",
+           "-o", "StrictHostKeyChecking=no",
+           "-o", "UserKnownHostsFile=/dev/null",
+           "-o", "ConnectTimeout=15",
+           "-o", "ServerAliveInterval=20",
+           "-o", "ServerAliveCountMax=3",
+           "-o", "ExitOnForwardFailure=yes",
+           "-o", "LogLevel=ERROR",
+           "-R", "80:127.0.0.1:%d" % port,
+           "nokey@localhost.run"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+    except Exception:
+        return None
+
+    got = {}
+
+    def reader():
+        try:
+            for ln in proc.stdout:
+                m = LHR_URL.search(ln)
+                if m and "url" not in got:
+                    got["url"] = m.group(0)
+        except Exception:
+            pass
+
+    threading.Thread(target=reader, daemon=True).start()
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if "url" in got:
+            return {"url": got["url"], "proc": proc, "kind": "localhost.run"}
+        if proc.poll() is not None:
+            break
+        time.sleep(0.3)
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    return None
+
+
+class Tunnel(object):
+    """公网隧道管家：按需启动、复用、退出时清理"""
+
+    def __init__(self, say=None):
+        self.proc = None
+        self.url = None
+        self.kind = None
+        self.port = None
+        self.say = say or (lambda s: None)
+        self.lock = threading.Lock()
+
+    def alive(self):
+        return bool(self.proc is not None and self.proc.poll() is None and self.url)
+
+    def is_local_only(self):
+        return os.environ.get("LOCAL_ONLY") == "1"
+
+    def ensure(self, port):
+        with self.lock:
+            if self.is_local_only():
+                self.url = "http://127.0.0.1:%d" % port
+                self.kind = "local"
+                self.port = port
+                return self.url
+            if self.alive() and self.port == port:
+                return self.url
+            self.stop()
+            self.url = None
+            self.kind = None
+            self.port = port
+            t = start_cloudflared(port, self.say) or start_localhost_run(port, self.say)
+            if t:
+                self.proc, self.url, self.kind = t["proc"], t["url"], t["kind"]
+                return self.url
+            return None
+
+    def stop(self):
+        if self.proc is not None:
+            try:
+                if self.proc.poll() is None:
+                    self.proc.kill()
+            except Exception:
+                pass
+        self.proc = None
+        self.url = None
+        self.kind = None
+
+
+# ----------------------------------------------------------------------------
+# 兼容旧用法：python3 服务器.py <站点目录>  （独立运行）
+# ----------------------------------------------------------------------------
+def main():
+    site = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else CHAT_SITE
+    srv = LocalServer()
+    port = srv.start()
+    ok, note = set_site(site, say=lambda s: print("  · " + s))
+    print(color("  ✅ 本地服务器已启动  " + srv.local_url(), "g"))
+    print(color("  📁 正在发布目录：%s  %s" % (os.path.basename(site), note), "d"))
+    tun = Tunnel(say=lambda s: print(color("  · " + s, "d")))
+    url = tun.ensure(port)
+    if not url:
+        print(color("  ❌ 免费通道都没连上", "r"))
+        return 1
+    try:
+        subprocess.run(["pbcopy"], input=url.encode("utf-8"), check=False)
+    except Exception:
+        pass
+    print()
+    print("      " + color(url, "c"))
+    print(color("  已复制到剪贴板，按 Ctrl+C 停止", "d"))
+    try:
+        while True:
+            time.sleep(2)
+    except KeyboardInterrupt:
+        pass
+    tun.stop()
+    stop_backend()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
