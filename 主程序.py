@@ -298,6 +298,22 @@ def ensure_server():
     return SRV
 
 
+_RELAY_DONE = {"url": ""}
+
+
+def auto_relay(url):
+    """隧道通了就自动把本机登记到中继（配了中继才做；失败只提示，不挡流程）"""
+    if not url or url.startswith("http://127.0.0.1") or not 节点.relay_url():
+        return False, ""
+    if _RELAY_DONE["url"] == url:
+        return True, ""
+    ok, msg = 节点.relay_register(url)
+    if ok:
+        _RELAY_DONE["url"] = url
+    print(color(("  ✓ " if ok else "  · ") + msg, "g" if ok else "d"))
+    return ok, msg
+
+
 def ensure_tunnel():
     global TUN
     ensure_server()
@@ -306,9 +322,12 @@ def ensure_tunnel():
     if TUN.is_local_only():
         return TUN.ensure(SRV.port)
     if TUN.alive() and TUN.port == SRV.port:
+        auto_relay(TUN.url)
         return TUN.url
     print(color("  ⏳ 正在申请免费公网网址（一般 5~30 秒）…", "d"))
     url = TUN.ensure(SRV.port)
+    if url:
+        auto_relay(url)
     return url
 
 
@@ -641,8 +660,10 @@ def render_entry(e, i, t):
 
 def run_multi_search(entries, query, only_node=None, timeout=None):
     """本机索引 + 已添加节点一起搜（远程并发，连不上自动跳过），按相关度汇总排序。
+    配了中继会先拉一次全网节点清单；节点网址全都连不上时改让中继代为查。
     返回 (结果列表, 节点状态列表, 本机命中数)"""
     timeout = timeout or 节点.DEFAULT_TIMEOUT
+    节点.sync_relay()
     nodes = 节点.list_nodes()
     if only_node:
         nodes = [n for n in nodes if n["code"] == only_node]
@@ -651,6 +672,16 @@ def run_multi_search(entries, query, only_node=None, timeout=None):
         local_scored = 搜索引擎.search_scored(entries, query)
     if nodes:
         remote, statuses = 节点.query_nodes(nodes, query, timeout=timeout)
+        if 节点.relay_url() and statuses and not any(s.get("ok") for s in statuses):
+            try:
+                relayed, rst = 节点.relay_search(query, timeout=timeout + 2.0)
+            except Exception:
+                relayed, rst = [], []
+            if relayed:
+                if only_node:
+                    relayed = [r for r in relayed if r["_node"]["code"] == only_node]
+                    rst = [s for s in rst if s["code"] == only_node]
+                remote, statuses = relayed, rst
     else:
         remote, statuses = [], []
     merged = []
@@ -704,6 +735,7 @@ def flow_search():
             len(entries_now), code, len(nodes_now), 时钟.label(t)), "d"))
         print(color("  /tz 换时区 · /import 路径 · /scan 重新索引 · /share 把本机开成搜索节点 · /nodes 管理节点 · /q 返回", "d"))
         print(color("  /node add 编码@网址 · /node del 编码 · /node test    搜法：关键词=汇总全部；@编码 关键词=只搜那个节点", "d"))
+        print(color("  " + 节点.relay_status(), "d"))
         print()
         try:
             q = ask(color("  搜索 > ", "c")).strip()
@@ -729,6 +761,9 @@ def flow_search():
             continue
         if low.startswith("/node "):
             handle_node_cmd(q)
+            continue
+        if low == "/relay" or low.startswith("/relay "):
+            handle_relay_cmd(q)
             continue
         if low.startswith("/import") or low.startswith("/导入"):
             parts = q.split(" ", 1)
@@ -798,6 +833,47 @@ def _show_node_tests(nodes):
                 st.get("code") or "?", st.get("name") or "?", st.get("error") or "连不上"), "y"))
 
 
+def handle_relay_cmd(q):
+    parts = q.split(None, 1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if not arg:
+        print(color("  中继：" + 节点.relay_status(), "d"))
+        if 节点.relay_url():
+            print(color("  ⏳ 正在连中继…", "d"))
+            ok, msg, n = 节点.sync_relay(force=True)
+            print(color(("  ✓ " if ok else "  ❌ ") + msg, "g" if ok else "y"))
+            if ok:
+                for x in 节点.list_nodes():
+                    print("    · %s %s %s" % (color(x["code"], "b"), x["name"], color(x["url"], "d")))
+        else:
+            print(color("  填一次就记住：/relay https://你的中继地址 [口令]   关掉：/relay off", "d"))
+        pause()
+        return
+    if arg.lower() in ("off", "关", "关闭", "none", "0"):
+        APP.save_config(relay_url="")
+        print(color("  ✓ 已关掉中继，搜索只用本机 + 手动添加的节点", "g"))
+        pause()
+        return
+    url = 节点.normalize_url(arg.split()[0])
+    if not url:
+        print(color("  ❌ 看不懂这个地址，要 http(s):// 开头", "r"))
+        pause()
+        return
+    token = arg.split()[1].strip() if len(arg.split()) > 1 else ""
+    if token:
+        APP.save_config(relay_url=url, relay_token=token)
+    else:
+        APP.save_config(relay_url=url)
+    print(color("  ✓ 中继地址已保存：" + url + ("（带口令）" if 节点._app().CONFIG.get("relay_token") else ""), "g"))
+    ok, msg, n = 节点.sync_relay(force=True)
+    print(color(("  ✓ " if ok else "  ⚠ ") + msg, "g" if ok else "y"))
+    if TUN is not None and TUN.alive() and TUN.url:
+        ok, msg = auto_relay(TUN.url)
+        if not msg:
+            print(color("  · 本机已在中继上（编码 %s）" % 节点.ensure_code(), "d"))
+    pause()
+
+
 def flow_share(cmd=""):
     """把本机开成搜索节点：确保本地服务 + 内网穿透已开，打印分享串（编码@网址）"""
     parts = cmd.split(None, 1)
@@ -819,6 +895,8 @@ def flow_share(cmd=""):
         return
     share = "%s@%s" % (code, url)
     ok, note = 节点.check_self(url, timeout=6.0)
+    if 节点.relay_url():
+        节点.sync_relay(force=True)
     copied = copy_clip(share)
     name = CFG.get("nickname") or "主人"
     lines = [
@@ -837,6 +915,9 @@ def flow_share(cmd=""):
         lines.append("✓ 自检通过：" + note)
     else:
         lines.append("⚠ 自检没通过：" + note + "（穿透刚建立时可能要多等几秒再试）")
+    if 节点.relay_url():
+        lines.append("🌐 中继：" + (节点.relay_status()))
+        lines.append("   别的电脑只要也填了同一个中继，打开搜索引擎就能看到这台，不用粘贴分享串。")
     print()
     box(lines, "g")
     print()
@@ -1107,6 +1188,7 @@ def flow_settings():
         print("  1) 切换时区（两方各自选，时间校验码、搜索收录时间都跟着走）")
         print("  2) 修改我的昵称")
         print("  3) 修改密码聊天室的访问密码")
+        print("  4) 中继服务器（多台电脑互相搜，填一次就自动登记）")
         print("  0) 返回")
         print()
         c = ask("  选择 > ").strip()
@@ -1125,6 +1207,24 @@ def flow_settings():
                 APP.save_config(chat_password=v)
                 print(color("  ✓ 已保存（下次打开密码聊天室生效）", "g"))
                 time.sleep(0.9)
+        elif c == "4":
+            clear(); header("中继服务器")
+            print("  当前中继：" + color(节点.relay_url() or "没设置", "b"))
+            print(color("  填了中继后：本机打开内网穿透会自动登记；搜索时自动拉全网节点。", "d"))
+            v = ask("  中继地址（例如 https://xxx.serv00.net；输 off 关掉；直接回车不改）> ").strip()
+            if v:
+                if v.lower() in ("off", "关", "关闭", "none"):
+                    APP.save_config(relay_url="")
+                    print(color("  ✓ 已关掉中继", "g"))
+                else:
+                    url = 节点.normalize_url(v)
+                    if url:
+                        APP.save_config(relay_url=url)
+                        节点.sync_relay(force=True)
+                        print(color("  ✓ 已保存：" + url + " · " + 节点.relay_status(), "g"))
+                    else:
+                        print(color("  ❌ 看不懂这个地址，要 http(s):// 开头", "r"))
+                time.sleep(1.2)
         elif c in ("0", "", "q"):
             return
 

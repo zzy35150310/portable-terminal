@@ -22,12 +22,15 @@ import urllib.request
 import zlib
 
 SERVICE = "portable-terminal-search"
+RELAY_SERVICE = "portable-terminal-relay"
 VERSION = 1
 CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"   # 去掉了 0/O/1/I/L，念出来不会混
 CODE_LEN = 6
 DEFAULT_TIMEOUT = 3.0
 MAX_RESPONSE = 512 * 1024
 CODE_RE = re.compile(r"^[A-Z0-9]{4,12}$")
+RELAY_TIMEOUT = 3.0
+RELAY_SYNC_EVERY = 20.0     # 同一个中继最多 20 秒拉一次清单，别每敲一个关键词都拉
 
 
 def _app():
@@ -324,7 +327,8 @@ def list_nodes():
                 added = float(n.get("added") or 0)
             except (TypeError, ValueError):
                 added = 0.0
-            out.append({"code": code, "url": url, "name": str(n.get("name") or ""), "added": added})
+            out.append({"code": code, "url": url, "name": str(n.get("name") or ""), "added": added,
+                        "from": str(n.get("from") or "")})
     return out
 
 
@@ -395,3 +399,149 @@ def remove_node(key):
         return False, "清单里没有找到：%s" % k
     _save_nodes([n for n in nodes if n is not target])
     return True, "已删除节点 %s（%s）" % (target["code"], target["url"])
+
+
+# ----------------------------------------------------------------------------
+# 中继服务器（serv00）：自动登记本机网址 + 拉取全网节点清单
+# ----------------------------------------------------------------------------
+_relay_cache = {"at": 0.0, "ok": False, "msg": "还没同步过", "count": 0}
+
+
+def relay_url():
+    app = _app()
+    return normalize_url(app.CONFIG.get("relay_url"))
+
+
+def _relay_call(method, path, payload=None, timeout=RELAY_TIMEOUT):
+    """调中继接口 -> dict。地址/口令都从 配置.json 取"""
+    base = relay_url()
+    if not base:
+        raise ValueError("还没设置中继地址")
+    headers = {"User-Agent": "PortableTerminal-Node/2.0", "Accept": "application/json"}
+    token = str(_app().CONFIG.get("relay_token") or "").strip()
+    if token:
+        headers["X-Relay-Token"] = token
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(base.rstrip("/") + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(MAX_RESPONSE + 1)
+    if len(raw) > MAX_RESPONSE:
+        raise ValueError("中继响应过大")
+    got = json.loads(raw.decode("utf-8", "replace"))
+    if not isinstance(got, dict) or got.get("service") != RELAY_SERVICE:
+        raise ValueError("这个地址不是中继服务器")
+    if not got.get("ok"):
+        raise ValueError(str(got.get("error") or "中继返回失败"))
+    return got
+
+
+def relay_register(url=None, timeout=RELAY_TIMEOUT):
+    """把本机的穿透网址登记到中继。返回 (ok, 提示文字)
+    编码是主键：隧道重开、网址变了再登记一次就是更新地址。
+    """
+    if not relay_url():
+        return False, "还没设置中继地址（搜索页输 /relay 网址）"
+    url = normalize_url(url) if url else ""
+    if not url:
+        return False, "没有穿透网址可登记"
+    code = ensure_code()
+    name = str(_app().CONFIG.get("nickname") or "主人")
+    try:
+        got = _relay_call("POST", "/register", {"code": code, "url": url, "name": name}, timeout)
+    except Exception as e:
+        return False, "中继没登记上（%s）" % _friendly_error(e)
+    real = str(got.get("code") or code).strip().upper()
+    if real != code and CODE_RE.match(real):
+        _app().save_config(node_code=real)
+    return True, "已登记到中继，节点编码 %s" % real
+
+
+def relay_nodes(max_age=0, timeout=RELAY_TIMEOUT):
+    """从中继拉节点清单 -> [{code,url,name,updated}]"""
+    got = _relay_call("GET", "/nodes?max_age=%d" % int(max_age or 0), timeout=timeout)
+    out = []
+    for n in got.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        url = normalize_url(n.get("url"))
+        code = str(n.get("code") or "").strip().upper()
+        if not url or not CODE_RE.match(code):
+            continue
+        out.append({"code": code, "url": url,
+                    "name": str(n.get("name") or code),
+                    "updated": float(n.get("updated") or 0)})
+    return out
+
+
+def relay_search(query, timeout=RELAY_TIMEOUT + 2.0):
+    """让中继代为并发查所有节点 -> (条目列表, 节点状态列表)
+    客户端连不上节点网址（但能连中继）时用这条路。
+    """
+    qs = urllib.parse.urlencode({"q": query})
+    got = _relay_call("GET", "/search?" + qs, timeout=timeout)
+    entries = []
+    for raw in got.get("results") or []:
+        node = raw.get("_node") if isinstance(raw.get("_node"), dict) else {}
+        e = _clean_entry(raw, node)
+        if e:
+            entries.append(e)
+    statuses = []
+    for st in got.get("nodes") or []:
+        if not isinstance(st, dict):
+            continue
+        statuses.append({"ok": bool(st.get("ok")), "code": str(st.get("code") or ""),
+                         "name": str(st.get("name") or ""), "count": int(st.get("count") or 0),
+                         "ms": int(st.get("ms") or 0), "error": str(st.get("error") or "")})
+    return entries, statuses
+
+
+def sync_relay(force=False, timeout=RELAY_TIMEOUT):
+    """拉中继清单并合并进 配置.json 的 search_nodes（标 from=relay，本机/手填的不动）。
+    返回 (ok, 说明, 同步到的节点数)。没配中继就什么都不做，不联网。
+    """
+    base = relay_url()
+    if not base:
+        return False, "没设置中继", 0
+    now = time.time()
+    if not force and now - _relay_cache["at"] < RELAY_SYNC_EVERY:
+        return _relay_cache["ok"], _relay_cache["msg"], _relay_cache["count"]
+    try:
+        remote = relay_nodes(timeout=timeout)
+    except Exception as e:
+        msg = "中继没连上（%s）" % _friendly_error(e)
+        _relay_cache.update({"at": now, "ok": False, "msg": msg, "count": 0})
+        return False, msg, 0
+
+    mine = ensure_code()
+    kept = [n for n in list_nodes() if n.get("from") != "relay"]
+    seen = set()
+    for n in kept:
+        seen.add(n["code"])
+        seen.add(n["url"])
+    added = 0
+    for n in remote:
+        if n["code"] == mine or n["code"] in seen or n["url"] in seen:
+            continue
+        seen.add(n["code"])
+        seen.add(n["url"])
+        kept.append({"code": n["code"], "url": n["url"], "name": n["name"],
+                     "added": n["updated"] or now, "from": "relay"})
+        added += 1
+    _save_nodes(kept)
+    msg = "中继上 %d 个节点，同步到 %d 个" % (len(remote), added)
+    _relay_cache.update({"at": now, "ok": True, "msg": msg, "count": added})
+    return True, msg, added
+
+
+def relay_status():
+    """给界面显示的一行状态"""
+    base = relay_url()
+    if not base:
+        return "中继未设置（/relay 网址 可填）"
+    if not _relay_cache["at"]:
+        return "中继 %s（还没同步）" % base
+    return "中继 %s · %s" % (base, _relay_cache["msg"])
+

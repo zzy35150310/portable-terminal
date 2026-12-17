@@ -49,7 +49,8 @@ MAX_TEXT_LEN = 4000
 MAX_HISTORY = 800
 TOKEN_TTL = 7 * 24 * 3600
 
-DEFAULT_CONFIG = {"timezone": "Asia/Shanghai", "nickname": "主人", "chat_password": "35"}
+DEFAULT_CONFIG = {"timezone": "Asia/Shanghai", "nickname": "主人", "chat_password": "35",
+                  "relay_url": "", "relay_token": "", "relay_auto": True}
 
 C = {"g": "\033[32m", "y": "\033[33m", "c": "\033[36m", "r": "\033[31m",
      "b": "\033[1m", "d": "\033[2m", "0": "\033[0m"}

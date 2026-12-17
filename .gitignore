@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 聊天数据/
 配置.json
+relay_nodes.json
+relay_nodes.json.tmp
+relay.log
