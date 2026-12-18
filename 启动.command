@@ -4,6 +4,7 @@ cd "$(dirname "$0")" || exit 1
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export LANG="zh_CN.UTF-8"
+export PYTHONUTF8=1
 
 PY="/usr/bin/python3"
 if [ ! -x "$PY" ]; then

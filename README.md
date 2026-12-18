@@ -38,6 +38,18 @@ py -3 主程序.py
 
 `启动.bat` 会自动 `chcp 65001`（UTF-8）并依次找 `py -3` / `python`。Windows 上没有 termios，方向键菜单用 `msvcrt` 读键；剪贴板用系统自带的 `clip`（不行再用 PowerShell `Set-Clipboard`）；私密聊天输入用 `msvcrt.kbhit()/getwch()` 轮询；云电脑穿透用 cloudflared Windows 版或自带的 ssh（localhost.run）。`relay_server.py` 本来就是纯标准库，Windows 上 `python relay_server.py --port 8766` 一样能跑。
 
+### 直接装安装包（不用敲命令）
+
+三个安装包都在 GitHub Release（`v1.0`）和桌面：
+
+| 平台 | 安装包 | 怎么用 |
+| --- | --- | --- |
+| Android 8.0+ | `便携终端-v1.0.apk`（约 25 KB，debug 签名，包名 `com.portable.terminal`） | 安装后打开「便携终端」→ 在电脑主菜单 7「手机搜索页」复制网址，填进最上面的输入框 → 点「打开」。只填 `IP:端口` 或域名会自动补 `http://` 并打开 `/_search-app`；填完整 URL 按原样打开。地址存在 SharedPreferences，下次启动自动打开；返回键先在网页里后退，退到头再退出 App；网页里的文件上传走系统文件选择器（SAF，不用存储权限），手机搜索页的「选择文件 → 上传并导入」能直接用。 |
+| macOS | `便携终端系统-v1.0.dmg` | 打开后把「便携终端系统」拖进 Applications（或直接双击）→ Terminal 里弹出主菜单。App 启动器会先把程序和资源拷到 `~/Library/Application Support/PortableTerminal`，所以从只读 DMG 直接运行也能保存配置、聊天记录和导入的网站；升级版本时只刷新内置目录，不覆盖「我的网站」。 |
+| Windows 10/11 64 位 | `便携终端系统-v1.0.exe`（约 9.4 MB，PyInstaller onefile） | 双击就能跑，不用装 Python。第一次运行会在 exe 旁边放出 `应用/ 资源库/ 我的网站/ 预览图/` 和说明文档，`配置.json`、`聊天数据` 也在 exe 旁边生成。 |
+
+手机连不上时先确认：电脑端「手机搜索页」还开着、地址没抄错、手机和电脑网络互通（公网隧道用 `https://xxxx.trycloudflare.com/_search-app`；模拟器访问宿主机用 `10.0.2.2:端口`）。
+
 第一次会让你选时区（输入编号回车），然后进主菜单：
 
 ```
@@ -153,13 +165,43 @@ python3 relay_server.py --port 8766 --data /tmp/relay_nodes.json
 
 手机页写死在本机 `应用/手机搜索/index.html`，通过同一个隧道端口提供；私密聊天 `/_pv`、密码聊天室 `/_chat` 和老的 `/_search` 节点接口都保持原样。中继地址仍在电脑终端用 `/relay` 改（页面只显示）。
 
+### 安装包怎么从源码构建
+
+**Android APK**（需要 JDK 17 + Android SDK；`android-app/local.properties` 写 `sdk.dir=/path/to/Android/sdk`，它不进 git）：
+
+```bash
+cd android-app
+./gradlew testDebugUnitTest assembleDebug
+# 产物：android-app/app/build/outputs/apk/debug/app-debug.apk
+# 拷到桌面改名：便携终端-v1.0.apk
+```
+
+**Mac DMG**（不需要额外安装工具，用 macOS 自带的 `hdiutil` / `iconutil` / `sips` + Python 3）：
+
+```bash
+packaging/mac/build-dmg.sh 1.0        # 生成 ~/Desktop/便携终端系统-v1.0.dmg
+```
+
+脚本会：用 `packaging/mac/make_icon.py` 画蓝色终端图标（`AppIcon.icns`）；把全部 `.py`、`应用/ 资源库/ 我的网站/ 预览图/` 和说明文档放进 `便携终端系统.app/Contents/Resources`（不放个人 `配置.json` 和 `聊天数据`）；`Contents/MacOS/portable-terminal`（来自 `packaging/mac/launcher.sh`）先把程序同步到 `~/Library/Application Support/PortableTerminal`，再用 Terminal 打开 `启动.command`；做 ad-hoc 签名并用 `hdiutil` 压成 DMG（里面带 `Applications` 快捷方式和 `安装说明.txt`）。
+
+**Windows EXE**：`.github/workflows/build-windows.yml` 在 `windows-latest` 上装 PyInstaller 后执行：
+
+```bat
+pyinstaller --onefile --name portable-terminal ^
+  --add-data "应用;应用" --add-data "资源库;资源库" --add-data "我的网站;我的网站" --add-data "预览图;预览图" ^
+  --add-data "README.md;." --add-data "使用说明.txt;." 主程序.py
+```
+
+触发方式：GitHub Actions 里手动 `Run workflow`，或推送 `v*` 标签（标签构建会顺带把 `portable-terminal.exe` 传进对应的 GitHub Release）。`主程序.py`、`服务器.py`、`搜索引擎.py` 已处理 `sys.frozen`：exe 所在目录作为可写根目录，首次运行从 PyInstaller 的临时目录复制内置资源过去。没有 Windows 机器时也可以从 Actions 的 Artifacts 下载 `portable-terminal.exe`。
+
 ### 自动化测试
 
 ```bash
 python3 -m unittest discover -s tests -v
+cd android-app && ./gradlew testDebugUnitTest      # Android 地址整理单测（9 条）
 ```
 
-覆盖：节点编码生成与持久化、分享串解析、`/_search` 接口（不泄露路径）、节点添加/删除、多节点并发汇总与坏节点跳过、渲染输出、起第二个真实服务进程模拟「另一台电脑」的端到端搜索；以及中继：登记/编码沿用/网址变更/过期过滤/口令/中继代查、客户端登记 + 拉清单 + 手动节点不被覆盖 + 中继挂了报错 + 全部节点连不上时回退中继代查；Windows：`msvcrt` 键码解码（方向键/回车/Esc/Ctrl+C）、`_read_key` 走 msvcrt 分支、聊天字符轮询、`clip`+PowerShell 剪贴板回退、`启动.bat` 内容、`relay_server.py --port` 启动、拦掉 `termios/tty` 导入后主程序仍能导入并读键。
+覆盖：节点编码生成与持久化、分享串解析、`/_search` 接口（不泄露路径）、节点添加/删除、多节点并发汇总与坏节点跳过、渲染输出、起第二个真实服务进程模拟「另一台电脑」的端到端搜索；以及中继：登记/编码沿用/网址变更/过期过滤/口令/中继代查、客户端登记 + 拉清单 + 手动节点不被覆盖 + 中继挂了报错 + 全部节点连不上时回退中继代查；Windows：`msvcrt` 键码解码（方向键/回车/Esc/Ctrl+C）、`_read_key` 走 msvcrt 分支、聊天字符轮询、`clip`+PowerShell 剪贴板回退、`启动.bat` 内容、`relay_server.py --port` 启动、拦掉 `termios/tty` 导入后主程序仍能导入并读键；Android：`UrlTools.normalizeUrl` / `isLoadable` 的 9 条 JVM 单测，另在 Android 11 模拟器（`kl_test`）实际装包验证了首页、填 `10.0.2.2:8899` 自动补 `/_search-app`、JS 搜索、重启自动打开上次地址、文件选择器选中文件回传网页、返回键网页后退。
 
 ## 目录结构
 
@@ -175,15 +217,19 @@ relay_server.py  中继服务端（部署在 serv00 等公网机器，单文件�
 tests/           自动化测试（标准库 unittest）
 启动.command     macOS 双击启动
 启动.bat         Windows 双击启动（CRLF、chcp 65001、找 py/python）
-资源库/          内置成品：便签墙、番茄时钟、世界时钟、记账本、极简待办，以及 5 个霓虹小游戏（2048 / 打砖块 / 扫雷 / 记忆翻牌 / 井字棋）
-应用/            密码聊天室、私密聊天
+android-app/     Android 壳 App（Java + WebView，包名 com.portable.terminal，versionName 1.0，含 9 条 JVM 单测）
+packaging/mac/   Mac 打包脚本：build-dmg.sh / launcher.sh / make_icon.py / Info.plist
+.github/workflows/build-windows.yml   GitHub Actions 构建 Windows EXE（PyInstaller onefile）+ 标签自动传 Release
+资源库/          内置成品：便签墙、番茄时钟、世界时钟、记账本、极简待办，以及霓虹小游戏（2048 / 打砖块 / 扫雷 / 记忆翻牌 / 井字棋 / 贪吃虫）
+应用/            密码聊天室、私密聊天、手机搜索
 预览图/          截图
 ```
 
 ## 说明
 
-- 支持 macOS（双击 `启动.command`）和 Windows 10/11（双击 `启动.bat` 或 `py -3 主程序.py`）；Linux 可手动 `python3 主程序.py`
-- 需要 Python 3.8+（macOS 自带；Windows 从 python.org 安装并勾选 Add to PATH）
+- 支持 macOS（双击 `启动.command` / 安装 DMG）、Windows 10/11（双击 `启动.bat` 或运行 EXE）、Android 8.0+（APK）；Linux 可手动 `python3 主程序.py`
+- 源码运行需要 Python 3.8+（macOS 自带；Windows 从 python.org 安装并勾选 Add to PATH）；直接装安装包不需要另外装 Python
+- APK 用 debug 签名，自用安装够用；DMG 用 ad-hoc 签名（本机自用，首次打开如被拦，右键 → 打开）
 - 发到公网用的是免费隧道，网址每次启动会变，退出时自动关闭
 
 ## License

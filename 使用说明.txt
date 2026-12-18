@@ -17,6 +17,15 @@
          py -3 主程序.py        （或  python 主程序.py）
      「启动.bat」会自动切 UTF-8（chcp 65001），方向键菜单、搜索引擎、多节点、/share、
      导入网站、设置、私密聊天都能用；复制到剪贴板用系统自带的 clip / PowerShell。
+   · 不想敲命令可以直接装安装包（桌面 / GitHub Release 的 v1.0）：
+     - Mac：双击「便携终端系统-v1.0.dmg」，把「便携终端系统」拖进 Applications（或直接双击）。
+       程序和数据会自动放到 ~/Library/Application Support/PortableTerminal，
+       配置、聊天记录、导入的网站都存这里，升级 App 不会丢。
+     - Windows：双击「便携终端系统-v1.0.exe」，不用装 Python；第一次运行会在 exe 旁边
+       生成 应用/ 资源库/ 我的网站/ 预览图/ 和 配置.json、聊天数据/。
+     - 安卓：安装「便携终端-v1.0.apk」，先在电脑主菜单 7「手机搜索页」拿到公网网址，
+       填进 App 最上面的输入框点「打开」；只填 IP:端口 会自动打开 /_search-app，
+       也可以填完整网址。网页里的「选择文件 → 上传并导入」可以直接选手机里的 zip / html。
 2. 看到主菜单：
      1  私密双向聊天   两方选时区 · 时间校验码互验 · 一对一聊天/传文件
      2  密码聊天室     多人公网聊天室（密码 35）
@@ -291,3 +300,17 @@
     放进 PATH 就能用；没有 cloudflared 会自动切 localhost.run（用 Windows 10/11 自带的 ssh）。
     中继服务端 relay_server.py 在 Windows 上也能直接跑：
         python relay_server.py --port 8766
+
+问：安卓 App 打开后一直转圈 / 打不开？
+答：先在电脑主菜单 7「手机搜索页」里确认公网网址能打开，再把它完整抄进 App（包括 https://）。
+    电脑上的手机搜索页要一直开着；用模拟器测本机服务时，地址要填 10.0.2.2:端口，不是 127.0.0.1。
+
+问：Mac 的 DMG 里直接双击 App 能用吗？数据存哪？
+答：能。启动器会先把程序复制到 ~/Library/Application Support/PortableTerminal，
+    再从那里运行，所以即使 DMG 是只读的也能保存 配置.json、聊天数据和导入的网站。
+    也可以把 App 拖到 Applications。第一次打开若被系统拦，右键 App → 打开。
+
+问：Windows 的 exe 需要装 Python 吗？第一次运行会干什么？
+答：不用装。它是 PyInstaller 单文件 exe（64 位）；第一次运行会把内置的 应用、资源库、
+    我的网站、预览图 复制到 exe 旁边，并在旁边生成 配置.json 和 聊天数据/。
+    所以放到桌面或一个你有写入权限的文件夹里再双击。
