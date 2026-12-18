@@ -40,7 +40,7 @@ py -3 主程序.py
 
 ### 直接装安装包（不用敲命令）
 
-三个安装包都在 GitHub Release（`v1.0`）和桌面：
+三个安装包都在 GitHub Release（`v1.0`：<https://github.com/zzy35150310/portable-terminal/releases/tag/v1.0>）和桌面。Release 附件名用英文：`portable-terminal-v1.0.apk`、`portable-terminal-v1.0.dmg`、`portable-terminal.exe`，下载后分别对应桌面上的 `便携终端-v1.0.apk`、`便携终端系统-v1.0.dmg`、`便携终端系统-v1.0.exe`。
 
 | 平台 | 安装包 | 怎么用 |
 | --- | --- | --- |
